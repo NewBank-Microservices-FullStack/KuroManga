@@ -93,8 +93,12 @@ object AdBlockerEngine {
     if (url.isNullOrBlank()) return false
     val lower = url.lowercase()
 
-    // Never block actual image CDNs for manga chapters
-    if (lower.contains("uploads.mangadex.org") ||
+    // Never block Cloudflare Turnstile challenges, comic APIs, or chapter image CDNs
+    if (lower.contains("challenges.cloudflare.com") ||
+      lower.contains("api.mangadex.org") ||
+      lower.contains("mangadex.network") ||
+      lower.contains("gg.asuracomic.net/api") ||
+      lower.contains("uploads.mangadex.org") ||
       lower.contains("gg.asuracomic.net/storage/media") ||
       lower.contains("readdetectiveconan.com") ||
       lower.contains("mangapill.com") ||

@@ -218,14 +218,13 @@ fun DownloadsHistoryScreen(
                   )
                 }
                 IconButton(
-                  onClick = { viewModel.removeDownload("all", manga.id) },
-                  modifier = Modifier.size(28.dp)
+                  onClick = { viewModel.removeDownload("all", manga.id) }
                 ) {
                   Icon(
                     imageVector = Icons.Default.DeleteOutline,
                     contentDescription = "Remove download",
                     tint = CoralRose,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(18.dp)
                   )
                 }
               }
@@ -349,15 +348,17 @@ fun DownloadsHistoryScreen(
         }
 
         if (history.isNotEmpty()) {
-          Text(
-            text = "Clear",
-            color = CoralRose,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-              .clickable { showClearHistoryDialog = true }
-              .testTag("clear_history_text_button")
-          )
+          TextButton(
+            onClick = { showClearHistoryDialog = true },
+            modifier = Modifier.testTag("clear_history_text_button")
+          ) {
+            Text(
+              text = "Clear All",
+              color = CoralRose,
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Bold
+            )
+          }
         }
       }
     }
@@ -381,7 +382,8 @@ fun DownloadsHistoryScreen(
       items(history) { entry ->
         HistoryEntryItem(
           entry = entry,
-          onClick = { onOpenDetails(entry.mangaId) }
+          onClick = { onOpenDetails(entry.mangaId) },
+          onDelete = { viewModel.deleteHistoryEntry(entry.id) }
         )
       }
     }
@@ -465,7 +467,8 @@ private fun ReaderModeOption(
 @Composable
 private fun HistoryEntryItem(
   entry: HistoryEntity,
-  onClick: () -> Unit
+  onClick: () -> Unit,
+  onDelete: () -> Unit
 ) {
   val sdf = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
   val timeStr = sdf.format(Date(entry.readTimestamp))
@@ -481,7 +484,7 @@ private fun HistoryEntryItem(
     Row(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(12.dp),
+        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
       horizontalArrangement = Arrangement.SpaceBetween,
       verticalAlignment = Alignment.CenterVertically
     ) {
@@ -493,17 +496,23 @@ private fun HistoryEntryItem(
           color = MaterialTheme.colorScheme.onSurface
         )
         Text(
-          text = "Ch. ${entry.chapterNumber.toInt()} • Page ${entry.page}",
+          text = "Ch. ${entry.chapterNumber.toInt()} • Page ${entry.page} • $timeStr",
           style = MaterialTheme.typography.bodySmall,
           color = CookieGold
         )
       }
 
-      Text(
-        text = timeStr,
-        style = MaterialTheme.typography.labelSmall,
-        color = MaterialTheme.colorScheme.onSurfaceVariant
-      )
+      IconButton(
+        onClick = onDelete,
+        modifier = Modifier.testTag("delete_history_${entry.id}")
+      ) {
+        Icon(
+          imageVector = Icons.Default.DeleteOutline,
+          contentDescription = "Delete history entry",
+          tint = CoralRose,
+          modifier = Modifier.size(18.dp)
+        )
+      }
     }
   }
 }

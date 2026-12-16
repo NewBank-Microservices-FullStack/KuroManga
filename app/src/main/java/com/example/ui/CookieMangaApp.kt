@@ -28,13 +28,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.remote.AppUpdateState
 import com.example.ui.components.AppUpdateAvailableDialog
+import com.example.ui.components.SourceDiagnosticsSheet
+import com.example.ui.components.SourceVerifyDialog
 import com.example.ui.components.openExternalUrl
 import com.example.ui.screens.BrowseScreen
 import com.example.ui.screens.DownloadsHistoryScreen
@@ -97,7 +101,11 @@ fun KuroMangaApp(
   val currentScreen by viewModel.currentScreen.collectAsStateWithLifecycle()
   val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
   val dismissedUpdateTag by viewModel.dismissedUpdateTag.collectAsStateWithLifecycle()
+  val activeVerifyRequest by viewModel.activeVerifyRequest.collectAsStateWithLifecycle()
+  val showDiagnosticsSheet by viewModel.showDiagnosticsSheet.collectAsStateWithLifecycle()
+  val sourceDiagnostics by viewModel.sourceDiagnostics.collectAsStateWithLifecycle()
   val context = LocalContext.current
+  val clipboardManager = LocalClipboardManager.current
 
   BackHandler(enabled = currentScreen != AppScreen.BROWSE) {
     viewModel.navigateBack()
@@ -220,6 +228,30 @@ fun KuroMangaApp(
       onDownloadApk = { url -> openExternalUrl(context, url) },
       onOpenRelease = { url -> openExternalUrl(context, url) },
       onDismiss = { viewModel.dismissUpdateDialog(availableUpdate.release.tagName) }
+    )
+  }
+
+  val verifyRequest = activeVerifyRequest
+  if (verifyRequest != null) {
+    SourceVerifyDialog(
+      request = verifyRequest,
+      onCaptured = { mangas, finalUrl ->
+        viewModel.onVerifyPopupCaptured(verifyRequest.source, mangas, finalUrl)
+      },
+      onRetry = { viewModel.onVerifyPopupRetry(verifyRequest.source) },
+      onDismiss = { viewModel.dismissVerifyPopup() }
+    )
+  }
+
+  if (showDiagnosticsSheet) {
+    SourceDiagnosticsSheet(
+      diagnostics = sourceDiagnostics,
+      onRetrySource = { source -> viewModel.retrySingleSource(source) },
+      onVerifySource = { source -> viewModel.openVerifyPopup(source) },
+      onCopyLog = {
+        clipboardManager.setText(AnnotatedString(viewModel.getDiagnosticsLog()))
+      },
+      onDismiss = { viewModel.dismissDiagnosticsSheet() }
     )
   }
 }

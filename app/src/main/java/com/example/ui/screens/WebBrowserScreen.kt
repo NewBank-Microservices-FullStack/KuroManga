@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
+import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -375,9 +376,14 @@ fun WebBrowserScreen(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
               WebView(ctx).apply {
+                val cm = CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(this, true)
+
                 settings.apply {
                   javaScriptEnabled = true
                   domStorageEnabled = true
+                  databaseEnabled = true
                   loadWithOverviewMode = true
                   useWideViewPort = true
                   builtInZoomControls = true
@@ -385,7 +391,7 @@ fun WebBrowserScreen(
                   setSupportMultipleWindows(false)
                   javaScriptCanOpenWindowsAutomatically = false
                   mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                  userAgentString = KuroHttpClient.USER_AGENT
+                  userAgentString = KuroHttpClient.resolveBrowserUserAgent(ctx)
                 }
 
                 webChromeClient = object : WebChromeClient() {
@@ -454,6 +460,7 @@ fun WebBrowserScreen(
                     isLoadingPage = false
                     canGoBack = view?.canGoBack() == true
                     canGoForward = view?.canGoForward() == true
+                    KuroHttpClient.flushCookies()
                     view?.evaluateJavascript(AdBlockerEngine.CLEANUP_AD_CSS_JS, null)
                   }
 

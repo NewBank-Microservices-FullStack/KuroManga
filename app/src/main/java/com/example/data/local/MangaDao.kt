@@ -116,12 +116,27 @@ interface MangaDao {
   @Query("UPDATE chapters SET isDownloaded = 0, downloadProgress = 0, downloadSizeBytes = 0")
   suspend fun removeAllDownloads()
 
+  @Query("UPDATE mangas SET sourceName = :sourceName, sourceUrl = :sourceUrl WHERE id = :mangaId")
+  suspend fun updateMangaSource(mangaId: String, sourceName: String, sourceUrl: String?)
+
+  @Query("DELETE FROM chapters WHERE mangaId = :mangaId AND isDownloaded = 0")
+  suspend fun deleteNonDownloadedChaptersForManga(mangaId: String)
+
+  @Query("UPDATE mangas SET isFavorite = 0, readingStatus = 'NONE', lastReadChapterId = NULL, lastReadChapterNum = NULL, lastReadPage = 1, lastReadTimestamp = 0 WHERE id = :mangaId")
+  suspend fun removeMangaFromLibraryAndProgress(mangaId: String)
+
   // Reading History
   @Query("SELECT * FROM reading_history ORDER BY readTimestamp DESC LIMIT 100")
   fun getReadingHistory(): Flow<List<HistoryEntity>>
 
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertHistory(history: HistoryEntity)
+
+  @Query("DELETE FROM reading_history WHERE id = :historyId")
+  suspend fun deleteHistoryById(historyId: Long)
+
+  @Query("DELETE FROM reading_history WHERE mangaId = :mangaId")
+  suspend fun deleteHistoryForManga(mangaId: String)
 
   @Query("DELETE FROM reading_history")
   suspend fun clearHistory()

@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
@@ -65,11 +67,13 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ChapterEntity
 import com.example.data.local.MangaEntity
+import com.example.data.model.OnlineSource
 import com.example.data.model.PageTransitionStyle
 import com.example.data.model.ReaderBackground
 import com.example.data.model.ReaderMode
 import com.example.data.model.TargetLanguage
 import com.example.ui.MangaViewModel
+import com.example.ui.components.GenreChip
 import com.example.ui.screens.reader.LiveWebComicPageItem
 import com.example.ui.screens.reader.MangaPanelItem
 import com.example.ui.screens.reader.ReaderBottomBar
@@ -108,6 +112,7 @@ fun ReaderScreen(
   val isLoadingChapters by viewModel.isLoadingChapters.collectAsStateWithLifecycle()
   val readerPageError by viewModel.readerPageError.collectAsStateWithLifecycle()
   val readerStatusMessage by viewModel.readerStatusMessage.collectAsStateWithLifecycle()
+  val isSwitchingServer by viewModel.isSwitchingServer.collectAsStateWithLifecycle()
 
   var showControls by remember { mutableStateOf(true) }
   var showSettingsSheet by remember { mutableStateOf(false) }
@@ -236,6 +241,38 @@ fun ReaderScreen(
                 Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Open in Ad-Free Web Reader", fontWeight = FontWeight.SemiBold)
+              }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+              text = if (isSwitchingServer) "Switching comic server..." else "Or switch server for this comic:",
+              style = MaterialTheme.typography.labelMedium,
+              color = Color.White.copy(alpha = 0.75f)
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            val fallbackServers = listOf(
+              OnlineSource.ASURA,
+              OnlineSource.MANGAMELON,
+              OnlineSource.WEEBCENTRAL,
+              OnlineSource.MANGAPILL,
+              OnlineSource.MANGADEX
+            ).filterNot { it.code.equals(currentManga.sourceName, ignoreCase = true) }
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+              contentPadding = PaddingValues(horizontal = 8.dp)
+            ) {
+              items(fallbackServers) { server ->
+                GenreChip(
+                  label = "${server.badge} ${server.displayName}",
+                  isSelected = false,
+                  onClick = {
+                    if (!isSwitchingServer) {
+                      viewModel.switchMangaServer(currentManga.id, server)
+                    }
+                  },
+                  modifier = Modifier.testTag("reader_switch_server_${server.code.lowercase()}")
+                )
               }
             }
           }

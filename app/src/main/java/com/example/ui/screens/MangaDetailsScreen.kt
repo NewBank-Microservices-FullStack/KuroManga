@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -62,8 +63,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ChapterEntity
+import com.example.data.model.OnlineSource
 import com.example.data.model.ReadingStatus
 import com.example.ui.MangaViewModel
+import com.example.ui.components.GenreChip
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceVariantDark
@@ -83,6 +86,8 @@ fun MangaDetailsScreen(
   val manga by viewModel.selectedManga.collectAsStateWithLifecycle()
   val chapters by viewModel.chaptersForSelected.collectAsStateWithLifecycle()
   val isLoadingChapters by viewModel.isLoadingChapters.collectAsStateWithLifecycle()
+  val isSwitchingServer by viewModel.isSwitchingServer.collectAsStateWithLifecycle()
+  val detailsStatusMessage by viewModel.detailsStatusMessage.collectAsStateWithLifecycle()
   var synopsisExpanded by remember { mutableStateOf(false) }
   var showStatusMenu by remember { mutableStateOf(false) }
 
@@ -386,6 +391,104 @@ fun MangaDetailsScreen(
       }
     }
 
+    // Per-Comic Server / Source Switcher
+    if (currentManga.sourceName != "LOCAL") {
+      item {
+        val availableServers = listOf(
+          OnlineSource.ASURA,
+          OnlineSource.MANGAMELON,
+          OnlineSource.WEEBCENTRAL,
+          OnlineSource.MANGAPILL,
+          OnlineSource.MANGADEX
+        )
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .testTag("details_server_switcher_card"),
+          colors = CardDefaults.cardColors(containerColor = CookieSurfaceVariantDark)
+        ) {
+          Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = "Source Server: ${OnlineSource.fromCode(currentManga.sourceName).let { if (it == OnlineSource.ALL) currentManga.sourceName else "${it.badge} ${it.displayName}" }}",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White
+                )
+                Text(
+                  text = "Switch server anytime if chapters or pages fail to load",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = Color.White.copy(alpha = 0.7f)
+                )
+              }
+              if (isSwitchingServer) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = CookieGold
+                )
+              }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyRow(
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              items(availableServers) { server ->
+                GenreChip(
+                  label = "${server.badge} ${server.displayName}",
+                  isSelected = currentManga.sourceName.equals(server.code, ignoreCase = true),
+                  onClick = {
+                    if (!isSwitchingServer && !currentManga.sourceName.equals(server.code, ignoreCase = true)) {
+                      viewModel.switchMangaServer(currentManga.id, server)
+                    }
+                  },
+                  modifier = Modifier.testTag("server_switch_${server.code.lowercase()}")
+                )
+              }
+            }
+
+            if (!detailsStatusMessage.isNullOrBlank()) {
+              Spacer(modifier = Modifier.height(8.dp))
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .clip(RoundedCornerShape(8.dp))
+                  .background(Color.Black.copy(alpha = 0.35f))
+                  .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Text(
+                  text = detailsStatusMessage ?: "",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = CookieGold,
+                  modifier = Modifier.weight(1f)
+                )
+                Text(
+                  text = "Dismiss",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = Color.White.copy(alpha = 0.8f),
+                  modifier = Modifier
+                    .clickable { viewModel.clearDetailsStatusMessage() }
+                    .padding(start = 8.dp)
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+
     // Synopsis Card
     item {
       Card(
@@ -640,9 +743,7 @@ private fun ChapterListItem(
       // Download Action / Status
       IconButton(
         onClick = onDownloadClick,
-        modifier = Modifier
-          .size(36.dp)
-          .testTag("download_chapter_${chapter.id}")
+        modifier = Modifier.testTag("download_chapter_${chapter.id}")
       ) {
         when {
           chapter.isDownloaded -> {

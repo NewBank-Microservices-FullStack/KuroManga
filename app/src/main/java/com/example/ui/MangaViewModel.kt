@@ -18,10 +18,19 @@ import com.example.data.model.ReadingStats
 import com.example.data.model.TargetLanguage
 import com.example.data.remote.AppUpdateChecker
 import com.example.data.remote.AppUpdateState
+import com.example.data.remote.HeadlessWebScraper
+import com.example.data.remote.KuroHttpClient
 import com.example.data.remote.OnlineMangaService
+import com.example.data.remote.SourceDiagnostic
+import com.example.data.remote.SourceDiagnosticsFormatter
+import com.example.data.remote.SourceFetchMethod
+import com.example.data.remote.SourceFetchState
+import com.example.data.remote.SourceParsers
+import com.example.data.remote.SourceVerifyRequest
 import com.example.data.repository.MangaRepository
 import com.example.data.repository.SyncStatus
 import com.example.recommendation.RecommendationEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
@@ -33,10 +42,12 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 enum class AppScreen {
@@ -107,6 +118,17 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   private val _catalogStatusMessage = MutableStateFlow<String?>(null)
   val catalogStatusMessage: StateFlow<String?> = _catalogStatusMessage.asStateFlow()
 
+  private val _sourceDiagnostics = MutableStateFlow<Map<OnlineSource, SourceDiagnostic>>(emptyMap())
+  val sourceDiagnostics: StateFlow<Map<OnlineSource, SourceDiagnostic>> = _sourceDiagnostics.asStateFlow()
+
+  private val _activeVerifyRequest = MutableStateFlow<SourceVerifyRequest?>(null)
+  val activeVerifyRequest: StateFlow<SourceVerifyRequest?> = _activeVerifyRequest.asStateFlow()
+
+  private val _showDiagnosticsSheet = MutableStateFlow(false)
+  val showDiagnosticsSheet: StateFlow<Boolean> = _showDiagnosticsSheet.asStateFlow()
+
+  private val dismissedVerifySources = mutableSetOf<OnlineSource>()
+
   private val _activeChapterPages = MutableStateFlow<List<String>>(emptyList())
   val activeChapterPages: StateFlow<List<String>> = _activeChapterPages.asStateFlow()
 
@@ -115,6 +137,12 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _readerStatusMessage = MutableStateFlow<String?>(null)
   val readerStatusMessage: StateFlow<String?> = _readerStatusMessage.asStateFlow()
+
+  private val _detailsStatusMessage = MutableStateFlow<String?>(null)
+  val detailsStatusMessage: StateFlow<String?> = _detailsStatusMessage.asStateFlow()
+
+  private val _isSwitchingServer = MutableStateFlow(false)
+  val isSwitchingServer: StateFlow<Boolean> = _isSwitchingServer.asStateFlow()
 
   private val _liveResultIds = MutableStateFlow<Set<String>>(emptySet())
   private val _lastFetchedQuery = MutableStateFlow("")
@@ -129,6 +157,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   val isLoadingLeaderboard: StateFlow<Boolean> = _isLoadingLeaderboard.asStateFlow()
 
   private var catalogFetchJob: Job? = null
+  private var activeCatalogRequestKey: CatalogRequestKey? = null
   private var leaderboardFetchJob: Job? = null
   private var updateCheckJob: Job? = null
 
@@ -321,9 +350,9 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
   init {
-    // Load live primary catalog & Weekly Leaderboard immediately on launch
+    // Load live primary catalog & HTTP-only Weekly Leaderboard immediately so startup never starves WebView
     loadLiveCatalog(resetPage = true)
-    loadLeaderboard(LeaderboardPeriod.WEEKLY)
+    loadLeaderboard(LeaderboardPeriod.WEEKLY, allowHeadless = false)
     checkForAppUpdates(manual = false)
 
     // Automatically search live online sources dynamically as the user types!
@@ -387,43 +416,346 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  // Live Catalog Loading ("Load As You Go")
-  fun loadLiveCatalog(resetPage: Boolean = true) {
+  // Live Catalog Loading ("Load As You Go") with progressive per-source streaming
+  fun loadLiveCatalog(resetPage: Boolean = true, forceRetry: Boolean = false) {
     val source = _selectedOnlineSource.value
     if (!resetPage && _isLoadingCatalog.value) return
+
+    val targetPage = if (resetPage) 1 else _currentCatalogPage.value + 1
+    val querySnapshot = _searchQuery.value.trim()
+    val comicTypeSnapshot = _selectedComicType.value
+    val requestKey = CatalogRequestKey(source, querySnapshot.lowercase(), comicTypeSnapshot, targetPage)
+
+    if (!forceRetry && catalogFetchJob?.isActive == true && activeCatalogRequestKey == requestKey) {
+      return
+    }
 
     if (resetPage) {
       catalogFetchJob?.cancel()
     }
+    if (forceRetry) {
+      HeadlessWebScraper.clearAllCooldowns()
+      if (source == OnlineSource.ALL) dismissedVerifySources.clear() else dismissedVerifySources.remove(source)
+    }
 
-    val targetPage = if (resetPage) 1 else _currentCatalogPage.value + 1
-    val querySnapshot = _searchQuery.value.trim()
+    val targetSources = if (source == OnlineSource.ALL) {
+      SourceDiagnosticsFormatter.concreteSources
+    } else {
+      listOf(source)
+    }
+
+    activeCatalogRequestKey = requestKey
+    _sourceDiagnostics.update { current ->
+      val mutable = current.toMutableMap()
+      val now = System.currentTimeMillis()
+      for (src in targetSources) {
+        mutable[src] = (mutable[src] ?: SourceDiagnostic(src)).copy(
+          state = SourceFetchState.LOADING,
+          summary = if (querySnapshot.isNotBlank()) "Searching \"$querySnapshot\"..." else "Fetching catalog...",
+          updatedAtMs = now
+        )
+      }
+      mutable
+    }
+    if (resetPage) {
+      _liveResultIds.value = emptySet()
+      _lastFetchedQuery.value = querySnapshot
+    }
+    _isLoadingCatalog.value = true
+    _catalogStatusMessage.value = buildLiveStatusSummary(
+      targetSources = targetSources,
+      query = querySnapshot,
+      isFinished = false,
+      totalLoaded = 0
+    )
+
     catalogFetchJob = viewModelScope.launch {
-      _isLoadingCatalog.value = true
-      val result = repository.fetchLiveCatalog(
-        source = source,
-        page = targetPage,
-        query = querySnapshot,
-        comicType = _selectedComicType.value
-      )
-      if (result.mangas.isNotEmpty()) {
-        _currentCatalogPage.value = targetPage
-        val newIds = result.mangas.map { it.id }.toSet()
-        _liveResultIds.value = if (resetPage) newIds else (_liveResultIds.value + newIds)
-        _lastFetchedQuery.value = querySnapshot
-        _catalogStatusMessage.value = if (querySnapshot.isNotBlank()) {
-          "Found ${result.mangas.size} live results for \"$querySnapshot\" (${result.successfulSources.joinToString(", ")})"
-        } else {
-          "Loaded ${result.mangas.size} live comics from ${result.successfulSources.joinToString(", ")}"
+      val thisJob = coroutineContext[Job]
+      try {
+        val result = repository.fetchLiveCatalog(
+          source = source,
+          page = targetPage,
+          query = querySnapshot,
+          comicType = comicTypeSnapshot,
+          forceRetry = forceRetry,
+          onSourceUpdate = { update ->
+            _sourceDiagnostics.update { it + (update.source to update.diagnostic) }
+            if (update.mangas.isNotEmpty()) {
+              val incomingIds = update.mangas.map { it.id }.toSet()
+              _liveResultIds.update { it + incomingIds }
+              _currentCatalogPage.value = targetPage
+              _lastFetchedQuery.value = querySnapshot
+              if (querySnapshot.isBlank() &&
+                (update.source == OnlineSource.ASURA || update.source == OnlineSource.MANGAMELON)
+              ) {
+                maybeRefreshLeaderboardFromCatalog(update.mangas)
+              }
+            }
+            _catalogStatusMessage.value = buildLiveStatusSummary(
+              targetSources = targetSources,
+              query = querySnapshot,
+              isFinished = false,
+              totalLoaded = _liveResultIds.value.size
+            )
+            if (source != OnlineSource.ALL &&
+              update.source == source &&
+              update.diagnostic.state == SourceFetchState.NEEDS_VERIFICATION &&
+              source !in dismissedVerifySources &&
+              _activeVerifyRequest.value == null
+            ) {
+              _activeVerifyRequest.value = SourceVerifyRequest(
+                source = source,
+                url = SourceParsers.verifyUrlFor(source, querySnapshot),
+                query = querySnapshot,
+                comicType = comicTypeSnapshot,
+                reason = update.diagnostic.summary.ifBlank { "Complete security check or wait for titles to load" }
+              )
+            }
+          }
+        )
+        if (result.diagnostics.isNotEmpty()) {
+          _sourceDiagnostics.update { it + result.diagnostics }
         }
-      } else {
-        if (resetPage) {
-          _liveResultIds.value = emptySet()
+        if (result.mangas.isNotEmpty()) {
+          _currentCatalogPage.value = targetPage
+          val resultIds = result.mangas.map { it.id }.toSet()
+          _liveResultIds.update { it + resultIds }
           _lastFetchedQuery.value = querySnapshot
         }
-        _catalogStatusMessage.value = result.errorMessage
+        _catalogStatusMessage.value = buildLiveStatusSummary(
+          targetSources = targetSources,
+          query = querySnapshot,
+          isFinished = true,
+          totalLoaded = maxOf(result.mangas.size, _liveResultIds.value.size)
+        ) ?: result.errorMessage
+      } catch (ce: CancellationException) {
+        throw ce
+      } catch (e: Exception) {
+        val msg = e.message?.take(120) ?: "Network error"
+        _catalogStatusMessage.value = "Failed loading ${source.displayName}: $msg"
+      } finally {
+        if (catalogFetchJob === thisJob) {
+          _isLoadingCatalog.value = false
+          activeCatalogRequestKey = null
+        }
       }
-      _isLoadingCatalog.value = false
+    }
+  }
+
+  private fun buildLiveStatusSummary(
+    targetSources: List<OnlineSource>,
+    query: String,
+    isFinished: Boolean,
+    totalLoaded: Int
+  ): String? {
+    val map = _sourceDiagnostics.value
+    if (targetSources.size == 1) {
+      val src = targetSources.first()
+      val d = map[src]
+      return when {
+        !isFinished -> if (query.isNotBlank()) "Searching ${src.displayName}..." else "Loading ${src.displayName}..."
+        d == null -> null
+        else -> "${src.displayName}: ${d.summary}"
+      }
+    }
+
+    val entries = targetSources.map { it to (map[it] ?: SourceDiagnostic(it)) }
+    val pending = entries.filter { it.second.state == SourceFetchState.LOADING }.map { it.first.displayName }
+    if (!isFinished && pending.isNotEmpty()) {
+      val doneCount = targetSources.size - pending.size
+      val waiting = pending.take(2).joinToString(", ") + if (pending.size > 2) " +${pending.size - 2}" else ""
+      return "$doneCount/${targetSources.size} checked • Loading $waiting..."
+    }
+
+    val succeeded = entries.filter { it.second.state == SourceFetchState.SUCCESS }
+    val verifyNeeded = entries.count { it.second.state == SourceFetchState.NEEDS_VERIFICATION }
+    val errors = entries.count { it.second.state == SourceFetchState.ERROR }
+    val count = maxOf(totalLoaded, succeeded.sumOf { it.second.itemCount })
+    val base = if (succeeded.isNotEmpty()) {
+      val names = succeeded.joinToString(", ") { it.first.displayName }
+      if (query.isNotBlank()) "Found $count for \"$query\" ($names)" else "Loaded $count ($names)"
+    } else {
+      if (query.isNotBlank()) "No matches for \"$query\"" else "No live comics loaded"
+    }
+    val issues = buildList {
+      if (verifyNeeded > 0) add(if (verifyNeeded == 1) "1 needs verify" else "$verifyNeeded need verify")
+      if (errors > 0) add("$errors failed")
+    }
+    return if (issues.isEmpty()) base else "$base • ${issues.joinToString(", ")}"
+  }
+
+  private fun maybeRefreshLeaderboardFromCatalog(incoming: List<MangaEntity>) {
+    if (incoming.isEmpty()) return
+    val current = _leaderboardMangas.value
+    val hasPrimary = current.any {
+      it.sourceName.equals("ASURA", true) || it.sourceName.equals("MANGAMELON", true)
+    }
+    if (current.size < 6 || !hasPrimary) {
+      val combined = (current + incoming)
+        .distinctBy { it.id }
+        .sortedWith(
+          compareByDescending<MangaEntity> { OnlineMangaService.sourcePriority(it.sourceName) }
+            .thenByDescending { it.rating }
+        )
+        .take(10)
+      if (combined.isNotEmpty()) {
+        _leaderboardMangas.value = combined
+      }
+    }
+  }
+
+  fun openDiagnosticsSheet() {
+    _showDiagnosticsSheet.value = true
+  }
+
+  fun dismissDiagnosticsSheet() {
+    _showDiagnosticsSheet.value = false
+  }
+
+  fun getDiagnosticsLog(): String {
+    return SourceDiagnosticsFormatter.formatReport(_sourceDiagnostics.value)
+  }
+
+  fun openVerifyPopup(
+    source: OnlineSource,
+    url: String? = null,
+    reason: String? = null
+  ) {
+    if (source == OnlineSource.ALL) return
+    dismissedVerifySources.remove(source)
+    val querySnapshot = _searchQuery.value.trim()
+    val diag = _sourceDiagnostics.value[source]
+    _showDiagnosticsSheet.value = false
+    _activeVerifyRequest.value = SourceVerifyRequest(
+      source = source,
+      url = url?.takeIf { it.isNotBlank() } ?: SourceParsers.verifyUrlFor(source, querySnapshot),
+      query = querySnapshot,
+      comicType = _selectedComicType.value,
+      reason = reason?.takeIf { it.isNotBlank() }
+        ?: diag?.summary?.takeIf { it.isNotBlank() }
+        ?: "Complete any security check or wait for titles to load"
+    )
+  }
+
+  fun dismissVerifyPopup() {
+    KuroHttpClient.flushCookies()
+    val req = _activeVerifyRequest.value
+    if (req != null) {
+      dismissedVerifySources.add(req.source)
+      _catalogStatusMessage.value = "Closed ${req.source.displayName} verify popup. Tap Verify anytime to retry."
+    }
+    _activeVerifyRequest.value = null
+  }
+
+  fun onVerifyPopupCaptured(
+    source: OnlineSource,
+    mangas: List<MangaEntity>,
+    finalUrl: String?
+  ) {
+    KuroHttpClient.flushCookies()
+    HeadlessWebScraper.clearAllCooldowns()
+    dismissedVerifySources.remove(source)
+    _activeVerifyRequest.value = null
+    if (mangas.isEmpty()) return
+
+    val querySnapshot = _searchQuery.value.trim()
+    viewModelScope.launch {
+      repository.saveCapturedCatalogMangas(mangas)
+      _liveResultIds.update { it + mangas.map { m -> m.id }.toSet() }
+      _lastFetchedQuery.value = querySnapshot
+      _sourceDiagnostics.update { current ->
+        current + (
+          source to SourceDiagnostic(
+            source = source,
+            state = SourceFetchState.SUCCESS,
+            method = SourceFetchMethod.VERIFY_POPUP,
+            itemCount = mangas.size,
+            httpStatus = 200,
+            finalUrl = finalUrl,
+            summary = "Captured ${mangas.size} titles via verify popup",
+            updatedAtMs = System.currentTimeMillis()
+          )
+          )
+      }
+      _catalogStatusMessage.value = "Verified ${source.displayName} • ${mangas.size} titles loaded"
+      if (querySnapshot.isBlank() &&
+        (source == OnlineSource.ASURA || source == OnlineSource.MANGAMELON)
+      ) {
+        maybeRefreshLeaderboardFromCatalog(mangas)
+      }
+    }
+  }
+
+  fun onVerifyPopupRetry(source: OnlineSource) {
+    KuroHttpClient.flushCookies()
+    HeadlessWebScraper.clearAllCooldowns()
+    dismissedVerifySources.remove(source)
+    _activeVerifyRequest.value = null
+    retrySingleSource(source)
+  }
+
+  fun retrySingleSource(source: OnlineSource) {
+    if (source == OnlineSource.ALL) {
+      loadLiveCatalog(resetPage = true, forceRetry = true)
+      return
+    }
+    if (_selectedOnlineSource.value == source) {
+      loadLiveCatalog(resetPage = true, forceRetry = true)
+      return
+    }
+    HeadlessWebScraper.clearAllCooldowns()
+    dismissedVerifySources.remove(source)
+    val querySnapshot = _searchQuery.value.trim()
+    val comicTypeSnapshot = _selectedComicType.value
+    _sourceDiagnostics.update { current ->
+      current + (
+        source to (current[source] ?: SourceDiagnostic(source)).copy(
+          state = SourceFetchState.LOADING,
+          summary = if (querySnapshot.isNotBlank()) "Searching \"$querySnapshot\"..." else "Retrying catalog...",
+          updatedAtMs = System.currentTimeMillis()
+        )
+        )
+    }
+    viewModelScope.launch {
+      val update = runCatching {
+        repository.fetchSingleSourceCatalog(
+          source = source,
+          page = 1,
+          query = querySnapshot,
+          comicType = comicTypeSnapshot,
+          forceRetry = true
+        )
+      }.getOrElse { e ->
+        com.example.data.remote.SourceCatalogUpdate(
+          source = source,
+          mangas = emptyList(),
+          diagnostic = SourceDiagnostic(
+            source = source,
+            state = SourceFetchState.ERROR,
+            summary = e.message?.take(100) ?: "Retry failed"
+          )
+        )
+      }
+      _sourceDiagnostics.update { it + (source to update.diagnostic) }
+      if (update.mangas.isNotEmpty()) {
+        _liveResultIds.update { it + update.mangas.map { m -> m.id }.toSet() }
+        if (querySnapshot.isBlank() &&
+          (source == OnlineSource.ASURA || source == OnlineSource.MANGAMELON)
+        ) {
+          maybeRefreshLeaderboardFromCatalog(update.mangas)
+        }
+      }
+      val targets = if (_selectedOnlineSource.value == OnlineSource.ALL) {
+        SourceDiagnosticsFormatter.concreteSources
+      } else {
+        listOf(_selectedOnlineSource.value)
+      }
+      _catalogStatusMessage.value = buildLiveStatusSummary(
+        targetSources = targets,
+        query = querySnapshot,
+        isFinished = true,
+        totalLoaded = _liveResultIds.value.size
+      )
     }
   }
 
@@ -433,18 +765,18 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun selectLeaderboardPeriod(period: LeaderboardPeriod) {
     _leaderboardPeriod.value = period
-    loadLeaderboard(period)
+    loadLeaderboard(period, allowHeadless = true)
   }
 
   fun refreshLeaderboard() {
-    loadLeaderboard(_leaderboardPeriod.value)
+    loadLeaderboard(_leaderboardPeriod.value, allowHeadless = true)
   }
 
-  private fun loadLeaderboard(period: LeaderboardPeriod) {
+  private fun loadLeaderboard(period: LeaderboardPeriod, allowHeadless: Boolean = false) {
     leaderboardFetchJob?.cancel()
     leaderboardFetchJob = viewModelScope.launch {
       _isLoadingLeaderboard.value = true
-      val live = runCatching { repository.fetchLeaderboard(period) }.getOrDefault(emptyList())
+      val live = runCatching { repository.fetchLeaderboard(period, allowHeadless = allowHeadless) }.getOrDefault(emptyList())
       if (live.isNotEmpty()) {
         _leaderboardMangas.value = live
       } else if (_leaderboardMangas.value.isEmpty()) {
@@ -461,7 +793,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun selectOnlineSource(source: OnlineSource) {
     _selectedOnlineSource.value = source
-    loadLiveCatalog(resetPage = true)
+    loadLiveCatalog(resetPage = true, forceRetry = false)
   }
 
   // Navigation Actions
@@ -505,6 +837,10 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     _readerStatusMessage.value = null
   }
 
+  fun clearDetailsStatusMessage() {
+    _detailsStatusMessage.value = null
+  }
+
   fun openExtractedWebChapter(title: String, pageUrl: String, pageUrls: List<String>) {
     if (pageUrls.isEmpty()) {
       _browserToastMessage.value = "No comic panels found on this page yet. Scroll down to let images load first!"
@@ -530,6 +866,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun openMangaDetails(mangaId: String) {
     _selectedMangaId.value = mangaId
+    _detailsStatusMessage.value = null
     navigateTo(AppScreen.MANGA_DETAILS)
     viewModelScope.launch {
       _isLoadingChapters.value = true
@@ -614,7 +951,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   }
 
   fun searchOnlineSources() {
-    loadLiveCatalog(resetPage = true)
+    loadLiveCatalog(resetPage = true, forceRetry = true)
   }
 
   fun setSelectedGenre(g: String) {
@@ -645,7 +982,10 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun downloadChapter(chapterId: String, mangaId: String) {
     viewModelScope.launch {
-      repository.downloadChapter(chapterId, mangaId)
+      val errorMsg = repository.downloadChapter(chapterId, mangaId)
+      if (errorMsg != null) {
+        _detailsStatusMessage.value = errorMsg
+      }
     }
   }
 
@@ -667,9 +1007,65 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun deleteHistoryEntry(historyId: Long) {
+    viewModelScope.launch {
+      repository.deleteHistoryEntry(historyId)
+    }
+  }
+
+  fun removeFromLibrary(mangaId: String) {
+    viewModelScope.launch {
+      repository.removeFromLibrary(mangaId)
+    }
+  }
+
   fun clearHistory() {
     viewModelScope.launch {
       repository.clearHistory()
+    }
+  }
+
+  fun switchMangaServer(mangaId: String, targetSource: OnlineSource) {
+    if (_isSwitchingServer.value) return
+    viewModelScope.launch {
+      _isSwitchingServer.value = true
+      _detailsStatusMessage.value = "Searching ${targetSource.displayName}..."
+      val previousChapterNum = currentReaderChapter.value?.chapterNumber
+
+      val (success, msg) = repository.switchMangaSource(mangaId, targetSource)
+      _detailsStatusMessage.value = msg
+      _isSwitchingServer.value = false
+
+      if (success && _currentScreen.value == AppScreen.READER) {
+        val chapters = repository.ensureChaptersLoaded(mangaId, forceRefresh = false)
+        val matching = if (previousChapterNum != null) {
+          chapters.minByOrNull { kotlin.math.abs(it.chapterNumber - previousChapterNum) }
+        } else {
+          chapters.firstOrNull()
+        }
+        if (matching != null) {
+          _selectedChapterId.value = matching.id
+          _readerCurrentPage.value = 1
+          val updatedManga = repository.getMangaById(mangaId).first()
+          _isLoadingPages.value = true
+          _readerPageError.value = null
+          val urls = repository.loadChapterPageUrls(
+            chapter = matching,
+            manga = updatedManga,
+            forceRefresh = true
+          )
+          _activeChapterPages.value = urls
+          _isLoadingPages.value = false
+          if (urls.isEmpty()) {
+            _readerPageError.value =
+              "Switched to ${targetSource.displayName}, but chapter pages could not load. Try another server or Web Reader."
+          } else {
+            _readerStatusMessage.value = "Loaded from ${targetSource.displayName}"
+          }
+        }
+      } else if (!success && _currentScreen.value == AppScreen.READER) {
+        _readerStatusMessage.value = msg
+      }
     }
   }
 
@@ -805,5 +1201,12 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     val type: String,
     val source: OnlineSource,
     val liveIds: Set<String>
+  )
+
+  private data class CatalogRequestKey(
+    val source: OnlineSource,
+    val query: String,
+    val comicType: String,
+    val page: Int
   )
 }

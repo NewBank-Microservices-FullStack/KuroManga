@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -41,9 +43,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,12 +61,15 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.MangaEntity
 import com.example.data.model.OnlineSource
+import com.example.data.remote.SourceDiagnosticsFormatter
+import com.example.data.remote.SourceFetchState
 import com.example.ui.MangaViewModel
 import com.example.ui.components.AdFreeBanner
 import com.example.ui.components.GenreChip
@@ -72,6 +79,7 @@ import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceHighlight
 import com.example.ui.theme.CookieSurfaceVariantDark
+import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.NeonViolet
 
@@ -90,6 +98,7 @@ fun BrowseScreen(
   val selectedOnlineSource by viewModel.selectedOnlineSource.collectAsStateWithLifecycle()
   val isLoadingCatalog by viewModel.isLoadingCatalog.collectAsStateWithLifecycle()
   val catalogStatusMessage by viewModel.catalogStatusMessage.collectAsStateWithLifecycle()
+  val sourceDiagnostics by viewModel.sourceDiagnostics.collectAsStateWithLifecycle()
   val leaderboardPeriod by viewModel.leaderboardPeriod.collectAsStateWithLifecycle()
   val leaderboardMangas by viewModel.leaderboardMangas.collectAsStateWithLifecycle()
   val isLoadingLeaderboard by viewModel.isLoadingLeaderboard.collectAsStateWithLifecycle()
@@ -158,7 +167,7 @@ fun BrowseScreen(
 
         Row(verticalAlignment = Alignment.CenterVertically) {
           IconButton(
-            onClick = { viewModel.loadLiveCatalog(resetPage = true) },
+            onClick = { viewModel.loadLiveCatalog(resetPage = true, forceRetry = true) },
             modifier = Modifier.testTag("header_refresh_catalog_button")
           ) {
             Icon(
@@ -272,18 +281,34 @@ fun BrowseScreen(
     }
 
     // Live Loading / Sync Feedback Banner
+    val selectedSourceDiag = if (selectedOnlineSource != OnlineSource.ALL) {
+      sourceDiagnostics[selectedOnlineSource]
+    } else null
+    val verifyTargetSource = if (selectedOnlineSource != OnlineSource.ALL) {
+      selectedOnlineSource.takeIf { selectedSourceDiag?.state == SourceFetchState.NEEDS_VERIFICATION }
+    } else {
+      SourceDiagnosticsFormatter.concreteSources.firstOrNull {
+        sourceDiagnostics[it]?.state == SourceFetchState.NEEDS_VERIFICATION
+      }
+    }
+
     if (isLoadingCatalog || !catalogStatusMessage.isNullOrBlank()) {
       item {
+        val bannerBorder = if (verifyTargetSource != null && !isLoadingCatalog) {
+          CoralRose.copy(alpha = 0.45f)
+        } else {
+          CookieGold.copy(alpha = 0.25f)
+        }
         Box(
           modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(CookieSurfaceVariantDark)
-            .border(1.dp, CookieGold.copy(alpha = 0.25f), RoundedCornerShape(10.dp))
-            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .border(1.dp, bannerBorder, RoundedCornerShape(10.dp))
+            .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
         ) {
-          Column {
+          Column(modifier = Modifier.fillMaxWidth()) {
             Row(
               modifier = Modifier.fillMaxWidth(),
               horizontalArrangement = Arrangement.SpaceBetween,
@@ -302,27 +327,73 @@ fun BrowseScreen(
                   Spacer(modifier = Modifier.width(8.dp))
                 }
                 Text(
-                  text = if (isLoadingCatalog) {
-                    "Fetching live comics from ${selectedOnlineSource.displayName}..."
-                  } else {
-                    catalogStatusMessage ?: ""
-                  },
+                  text = catalogStatusMessage?.takeIf { it.isNotBlank() }
+                    ?: "Fetching live comics from ${selectedOnlineSource.displayName}...",
                   style = MaterialTheme.typography.bodySmall,
-                  color = Color.White.copy(alpha = 0.9f),
+                  color = Color.White.copy(alpha = 0.92f),
                   maxLines = 2,
                   overflow = TextOverflow.Ellipsis
                 )
               }
 
-              if (!isLoadingCatalog) {
-                IconButton(
-                  onClick = { viewModel.loadLiveCatalog(resetPage = true) }
+              Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                  text = "Details",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = CookieGold,
+                  fontWeight = FontWeight.Bold,
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { viewModel.openDiagnosticsSheet() }
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                    .testTag("catalog_diagnostics_button")
+                )
+                if (!isLoadingCatalog) {
+                  IconButton(
+                    onClick = { viewModel.loadLiveCatalog(resetPage = true, forceRetry = true) }
+                  ) {
+                    Icon(
+                      imageVector = Icons.Default.Refresh,
+                      contentDescription = "Refresh Live Catalog",
+                      tint = CookieGold,
+                      modifier = Modifier.size(18.dp)
+                    )
+                  }
+                }
+              }
+            }
+
+            if (verifyTargetSource != null) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(top = 4.dp, end = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Row(
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CoralRose.copy(alpha = 0.18f))
+                    .border(1.dp, CoralRose.copy(alpha = 0.55f), RoundedCornerShape(8.dp))
+                    .clickable { viewModel.openVerifyPopup(verifyTargetSource) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("catalog_verify_button"),
+                  verticalAlignment = Alignment.CenterVertically
                 ) {
                   Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh Live Catalog",
-                    tint = CookieGold,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    tint = CoralRose,
+                    modifier = Modifier.size(14.dp)
+                  )
+                  Spacer(modifier = Modifier.width(5.dp))
+                  Text(
+                    text = "Verify ${verifyTargetSource.displayName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CoralRose,
+                    fontWeight = FontWeight.Bold
                   )
                 }
               }
@@ -467,7 +538,7 @@ fun BrowseScreen(
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier
               .minimumInteractiveComponentSize()
-              .clickable { viewModel.loadLiveCatalog(resetPage = true) }
+              .clickable { viewModel.loadLiveCatalog(resetPage = true, forceRetry = true) }
           )
         }
       }
@@ -547,27 +618,86 @@ fun BrowseScreen(
                 fontWeight = FontWeight.Bold,
                 color = Color.White
               )
+            } else if (selectedOnlineSource != OnlineSource.ALL) {
+              val diag = sourceDiagnostics[selectedOnlineSource]
+              Text(
+                text = if (searchQuery.isNotBlank()) "No results for \"$searchQuery\" on ${selectedOnlineSource.displayName}"
+                else "Couldn't load ${selectedOnlineSource.displayName}",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                textAlign = TextAlign.Center
+              )
+              Spacer(modifier = Modifier.height(6.dp))
+              Text(
+                text = diag?.summary?.takeIf { it.isNotBlank() }
+                  ?: "Tap Retry to fetch again, or open the Verify popup to load directly from the site.",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.White.copy(alpha = 0.72f),
+                textAlign = TextAlign.Center
+              )
+              Spacer(modifier = Modifier.height(14.dp))
+              Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Button(
+                  onClick = { viewModel.loadLiveCatalog(resetPage = true, forceRetry = true) },
+                  colors = ButtonDefaults.buttonColors(containerColor = CookieGold, contentColor = Color.Black),
+                  shape = RoundedCornerShape(14.dp),
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("empty_state_retry_button")
+                ) {
+                  Text("Retry", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                OutlinedButton(
+                  onClick = { viewModel.openVerifyPopup(selectedOnlineSource) },
+                  shape = RoundedCornerShape(14.dp),
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("empty_state_verify_button")
+                ) {
+                  Icon(
+                    imageVector = Icons.Default.VerifiedUser,
+                    contentDescription = null,
+                    tint = CookieGold,
+                    modifier = Modifier.size(16.dp)
+                  )
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Verify / Open", color = CookieGold, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+              }
             } else {
               Text(
                 text = if (searchQuery.isNotBlank()) "No results found for \"$searchQuery\""
                 else "No live comics loaded yet",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = Color.White
+                color = Color.White,
+                textAlign = TextAlign.Center
               )
               Spacer(modifier = Modifier.height(6.dp))
               Text(
                 text = "Tap below to fetch live titles dynamically from AsuraComic, MangaMelon, MangaPill, WeebCentral, and MangaDex.",
                 style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.7f)
+                color = Color.White.copy(alpha = 0.7f),
+                textAlign = TextAlign.Center
               )
               Spacer(modifier = Modifier.height(12.dp))
               Button(
-                onClick = { viewModel.loadLiveCatalog(resetPage = true) },
+                onClick = { viewModel.loadLiveCatalog(resetPage = true, forceRetry = true) },
                 colors = ButtonDefaults.buttonColors(containerColor = CookieGold, contentColor = Color.Black),
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.heightIn(min = 48.dp)
               ) {
                 Text("Search & Fetch Live Comics", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+              }
+              TextButton(
+                onClick = { viewModel.openDiagnosticsSheet() },
+                modifier = Modifier.heightIn(min = 48.dp)
+              ) {
+                Text("Inspect Source Details", color = CookieGold, fontSize = 12.sp)
               }
             }
           }

@@ -24,11 +24,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SignalWifiOff
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -41,8 +43,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,6 +68,8 @@ import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceHighlight
 import com.example.ui.theme.CookieSurfaceVariantDark
+import com.example.ui.theme.CoralRose
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.NeonViolet
 import java.text.SimpleDateFormat
@@ -79,6 +88,7 @@ fun LibraryScreen(
   val syncStatus by viewModel.syncState.collectAsStateWithLifecycle()
   val lastSyncTime by viewModel.lastSyncTimestamp.collectAsStateWithLifecycle()
   val isOfflineOnly by viewModel.isOfflineOnlyMode.collectAsStateWithLifecycle()
+  var mangaToRemove by remember { mutableStateOf<MangaEntity?>(null) }
 
   val tabs = listOf("All", "Reading", "Plan to Read", "Completed", "Downloaded Offline")
 
@@ -241,10 +251,36 @@ fun LibraryScreen(
           onClick = { onOpenDetails(manga.id) },
           onResume = {
             onOpenReader(manga.id, manga.lastReadChapterId)
-          }
+          },
+          onRemove = { mangaToRemove = manga }
         )
       }
     }
+  }
+
+  val pendingRemoval = mangaToRemove
+  if (pendingRemoval != null) {
+    AlertDialog(
+      onDismissRequest = { mangaToRemove = null },
+      title = { Text("Remove from Library?") },
+      text = { Text("Remove \"${pendingRemoval.title}\" from your library and clear its reading history?") },
+      confirmButton = {
+        Button(
+          onClick = {
+            viewModel.removeFromLibrary(pendingRemoval.id)
+            mangaToRemove = null
+          },
+          colors = ButtonDefaults.buttonColors(containerColor = CoralRose)
+        ) {
+          Text("Remove", color = Color.White)
+        }
+      },
+      dismissButton = {
+        TextButton(onClick = { mangaToRemove = null }) {
+          Text("Cancel")
+        }
+      }
+    )
   }
 }
 
@@ -356,7 +392,8 @@ private fun SyncStatusBar(
 private fun LibraryItemCard(
   manga: MangaEntity,
   onClick: () -> Unit,
-  onResume: () -> Unit
+  onResume: () -> Unit,
+  onRemove: () -> Unit
 ) {
   Card(
     modifier = Modifier
@@ -433,15 +470,29 @@ private fun LibraryItemCard(
 
         Spacer(modifier = Modifier.height(2.dp))
 
-        // Progress text
+        // Progress & Source badge
         val currentCh = manga.lastReadChapterNum?.toInt() ?: 1
         val progressPercent = (currentCh.toFloat() / manga.totalChapters.coerceAtLeast(1) * 100).toInt()
-        Text(
-          text = "Progress: Ch. $currentCh of ${manga.totalChapters} ($progressPercent%)",
-          style = MaterialTheme.typography.bodySmall,
-          color = CookieGold,
-          fontWeight = FontWeight.SemiBold
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Text(
+            text = "Progress: Ch. $currentCh of ${manga.totalChapters} ($progressPercent%)",
+            style = MaterialTheme.typography.bodySmall,
+            color = CookieGold,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f, fill = false),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+          )
+          if (manga.sourceName != "LOCAL") {
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+              text = manga.sourceName,
+              color = ElectricCyan,
+              fontSize = 9.sp,
+              fontWeight = FontWeight.Bold
+            )
+          }
+        }
 
         // Offline storage badge if downloaded
         if (manga.downloadedChaptersCount > 0) {
@@ -479,10 +530,23 @@ private fun LibraryItemCard(
         )
       }
 
-      Spacer(modifier = Modifier.width(10.dp))
+      Spacer(modifier = Modifier.width(6.dp))
+
+      IconButton(
+        onClick = onRemove,
+        modifier = Modifier.testTag("remove_library_${manga.id}")
+      ) {
+        Icon(
+          imageVector = Icons.Default.DeleteOutline,
+          contentDescription = "Remove from Library",
+          tint = CoralRose,
+          modifier = Modifier.size(20.dp)
+        )
+      }
 
       Box(
         modifier = Modifier
+          .minimumInteractiveComponentSize()
           .size(36.dp)
           .clip(CircleShape)
           .background(CookieGold)

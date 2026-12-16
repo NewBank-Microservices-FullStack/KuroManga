@@ -1,16 +1,24 @@
 package com.example.data.remote
 
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
+import android.content.MutableContextWrapper
+import android.graphics.Color
+import android.os.Build
+import android.view.MotionEvent
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import com.example.browser.AdBlockerEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -20,82 +28,641 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.lang.ref.WeakReference
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 
 /**
- * Silent in-app headless WebView extractor.
- * Reuses a single persistent WebView instance (resetting via about:blank instead of calling
- * WebView.destroy() after every scrape), eliminating repeated Chromium renderer spin-up and
- * teardown crashes (`aw_browser_terminator.cc code -1`) and handling onRenderProcessGone safely.
+ * Reused, non-interactive Chromium WebView mounted at index 0 of `android.R.id.content`
+ * strictly behind the opaque Compose root at `alpha = 1f` and `(0, 0)`.
+ *
+ * Mounting visibly on-screen behind the app surface ensures modern Android Chromium keeps
+ * `document.visibilityState === "visible"` and runs `requestAnimationFrame`, intersection
+ * observers, and SPA hydration identically to the visible Browser tab, while never rendering
+ * over UI or intercepting touch/focus events.
  */
 class HeadlessWebScraper(private val appContext: Context) {
 
   private val mutex = Mutex()
-
-  @Volatile
-  private var cachedWebView: WebView? = null
-
   private val recentTimeouts = ConcurrentHashMap<String, Long>()
   private var consecutiveRendererCrashes = 0
   private var cooldownUntilMs = 0L
 
+  init {
+    activeScraperRef = WeakReference(this)
+  }
+
+  fun clearCooldowns() {
+    recentTimeouts.clear()
+    cooldownUntilMs = 0L
+    consecutiveRendererCrashes = 0
+  }
+
+  /**
+   * Loads `url` in the behind-surface WebView and polls with the ACTUAL `extractorJs` until
+   * at least `minItems` valid entries are returned (eliminating premature navbar-link readiness).
+   */
+  suspend fun extractCatalog(
+    url: String,
+    extractorJs: String,
+    minItems: Int = 3,
+    timeoutMs: Long = 18_000L,
+    forceRetry: Boolean = false,
+    searchInputQuery: String? = null
+  ): WebExtractionResult = mutex.withLock {
+    val now = System.currentTimeMillis()
+    if (forceRetry) {
+      clearCooldowns()
+    } else {
+      if (now < cooldownUntilMs) {
+        return@withLock WebExtractionResult(
+          finalUrl = url,
+          errorReason = "Browser engine cooling down after renderer crash"
+        )
+      }
+      val lastTimeout = recentTimeouts[url]
+      if (lastTimeout != null && now - lastTimeout < 12_000L) {
+        return@withLock WebExtractionResult(
+          finalUrl = url,
+          timedOut = true,
+          errorReason = "Recently timed out; tap Refresh to retry"
+        )
+      }
+    }
+
+    val lastResult = AtomicReference(WebExtractionResult(finalUrl = url, timedOut = true))
+    val completed = withTimeoutOrNull(timeoutMs) {
+      withContext(Dispatchers.Main) {
+        runCatalogExtraction(url, extractorJs, minItems, searchInputQuery, lastResult)
+      }
+    }
+    val finalRes = completed ?: lastResult.get().copy(
+      timedOut = true,
+      errorReason = lastResult.get().errorReason ?: "Timed out after ${timeoutMs / 1000}s"
+    )
+    if (finalRes.timedOut && finalRes.payload.isNullOrBlank()) {
+      recentTimeouts[url] = System.currentTimeMillis()
+    } else if (!finalRes.payload.isNullOrBlank()) {
+      recentTimeouts.remove(url)
+    }
+    finalRes
+  }
+
+  /**
+   * Fetches JSON from `apiUrl` using Chromium's networking stack (HTTP/3, DoH, cookies).
+   * Tries direct navigation to `apiUrl` first (1 round-trip), then falls back to `fetch(apiUrl)`
+   * from `originUrl`.
+   */
+  suspend fun fetchApiJsonDetailed(
+    originUrl: String,
+    apiUrl: String,
+    timeoutMs: Long = 16_000L,
+    forceRetry: Boolean = false
+  ): WebExtractionResult = mutex.withLock {
+    val now = System.currentTimeMillis()
+    if (forceRetry) clearCooldowns()
+    else if (now < cooldownUntilMs) {
+      return@withLock WebExtractionResult(finalUrl = apiUrl, errorReason = "Browser engine cooling down")
+    }
+
+    val lastResult = AtomicReference(WebExtractionResult(finalUrl = apiUrl, timedOut = true))
+    val completed = withTimeoutOrNull(timeoutMs) {
+      withContext(Dispatchers.Main) {
+        runApiFetch(originUrl, apiUrl, lastResult)
+      }
+    }
+    completed ?: lastResult.get().copy(
+      timedOut = true,
+      errorReason = lastResult.get().errorReason ?: "Browser API fetch timed out"
+    )
+  }
+
+  /** Legacy helper used by chapter-list and chapter-page extractors. */
   suspend fun extractJson(
     url: String,
     jsScript: String,
     minReadyCheckJs: String,
-    timeoutMs: Long = 12_000L
+    timeoutMs: Long = 18_000L,
+    forceRetry: Boolean = false
   ): String? = mutex.withLock {
     val now = System.currentTimeMillis()
-    if (now < cooldownUntilMs) return@withLock null
+    if (forceRetry) clearCooldowns()
+    else if (now < cooldownUntilMs) return@withLock null
 
-    // Skip hammering the exact same URL if it timed out within the last 20 seconds
-    val lastTimeout = recentTimeouts[url]
-    if (lastTimeout != null && now - lastTimeout < 20_000L) {
-      return@withLock null
-    }
-
-    var timedOut = true
-    val result = withTimeoutOrNull(timeoutMs) {
+    withTimeoutOrNull(timeoutMs) {
       withContext(Dispatchers.Main) {
-        val extracted = runHeadlessExtraction(url, jsScript, minReadyCheckJs)
-        timedOut = false
-        extracted
+        runLegacyExtraction(url, jsScript, minReadyCheckJs)
       }
     }
-    if (timedOut && result == null) {
-      recentTimeouts[url] = System.currentTimeMillis()
+  }
+
+  /** Legacy helper used by MangaDex chapter feed & at-home calls. */
+  suspend fun fetchApiTextViaWebView(
+    originUrl: String,
+    apiUrl: String,
+    timeoutMs: Long = 15_000L
+  ): String? = fetchApiJsonDetailed(originUrl, apiUrl, timeoutMs, forceRetry = false).payload
+
+  private class NonInteractiveWebViewHost(context: Context) : FrameLayout(context) {
+    init {
+      isFocusable = false
+      isFocusableInTouchMode = false
+      isClickable = false
+      isLongClickable = false
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      setBackgroundColor(Color.TRANSPARENT)
     }
-    result
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
+    override fun onInterceptTouchEvent(ev: MotionEvent?): Boolean = false
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent?): Boolean = false
   }
 
   @SuppressLint("SetJavaScriptEnabled")
   private fun getOrCreateWebView(): WebView {
-    cachedWebView?.let { return it }
+    val activity = hostActivityRef?.get()?.takeIf { !it.isFinishing && !it.isDestroyed }
+    val contentRoot = activity?.findViewById<ViewGroup>(android.R.id.content)
+      ?: (activity?.window?.decorView as? ViewGroup)
+
+    val existing = cachedWebView
+    if (existing != null) {
+      cachedContextWrapper?.baseContext = activity ?: appContext.applicationContext
+      if (contentRoot != null) {
+        ensureMountedBehindRoot(existing, contentRoot)
+      }
+      return existing
+    }
+
     CookieManager.getInstance().setAcceptCookie(true)
-    return WebView(appContext.applicationContext).apply {
+    val wrapper = MutableContextWrapper(activity ?: appContext.applicationContext)
+    cachedContextWrapper = wrapper
+    val resolvedUa = KuroHttpClient.resolveBrowserUserAgent(wrapper)
+
+    return WebView(wrapper).apply {
+      setBackgroundColor(Color.TRANSPARENT)
+      isFocusable = false
+      isFocusableInTouchMode = false
+      isClickable = false
+      importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
+        databaseEnabled = true
         loadWithOverviewMode = true
         useWideViewPort = true
-        loadsImagesAutomatically = false
-        blockNetworkImage = true
+        loadsImagesAutomatically = true
+        blockNetworkImage = false
         mediaPlaybackRequiresUserGesture = true
         setGeolocationEnabled(false)
         setSupportMultipleWindows(false)
         javaScriptCanOpenWindowsAutomatically = false
         mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-        userAgentString = KuroHttpClient.USER_AGENT
+        userAgentString = resolvedUa
       }
-      layout(0, 0, 480, 800)
+      webChromeClient = WebChromeClient()
+      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+      if (contentRoot != null) {
+        ensureMountedBehindRoot(this, contentRoot)
+      } else {
+        layout(0, 0, 1080, 1920)
+      }
     }.also { cachedWebView = it }
   }
 
-  private suspend fun runHeadlessExtraction(
+  private fun ensureMountedBehindRoot(wv: WebView, contentRoot: ViewGroup) {
+    try {
+      var host = cachedHostView
+      if (host == null) {
+        host = NonInteractiveWebViewHost(appContext.applicationContext)
+        cachedHostView = host
+      }
+      if (wv.parent !== host) {
+        (wv.parent as? ViewGroup)?.removeView(wv)
+        host.addView(
+          wv,
+          FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+          )
+        )
+      }
+      host.alpha = 1f
+      host.translationX = 0f
+      host.translationY = 0f
+      host.visibility = View.VISIBLE
+      if (host.parent !== contentRoot) {
+        (host.parent as? ViewGroup)?.removeView(host)
+        val width = if (contentRoot.width > 0) ViewGroup.LayoutParams.MATCH_PARENT else 1080
+        val height = if (contentRoot.height > 0) ViewGroup.LayoutParams.MATCH_PARENT else 1920
+        // Index 0 places the host strictly behind the opaque ComposeView surface
+        contentRoot.addView(host, 0, FrameLayout.LayoutParams(width, height))
+      } else if (contentRoot.indexOfChild(host) != 0) {
+        contentRoot.removeView(host)
+        contentRoot.addView(host, 0)
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  private data class PageLoadOutcome(
+    val finished: Boolean,
+    val httpStatus: Int?,
+    val finalUrl: String?,
+    val errorReason: String?,
+    val rendererGone: Boolean
+  )
+
+  private suspend fun loadPage(
+    wv: WebView,
+    url: String,
+    onRendererGone: () -> Unit
+  ): PageLoadOutcome = suspendCancellableCoroutine { cont ->
+    var httpStatus: Int? = null
+    var lastUrl: String? = url
+    wv.webViewClient = object : WebViewClient() {
+      override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?
+      ): WebResourceResponse? {
+        val reqUrl = request?.url?.toString()
+        if (AdBlockerEngine.isBlockedUrl(reqUrl)) {
+          return AdBlockerEngine.emptyResponse()
+        }
+        return super.shouldInterceptRequest(view, request)
+      }
+
+      override fun onReceivedHttpError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        errorResponse: WebResourceResponse?
+      ) {
+        if (request?.isForMainFrame == true) {
+          httpStatus = errorResponse?.statusCode
+        }
+      }
+
+      override fun onPageFinished(view: WebView?, finishedUrl: String?) {
+        if (finishedUrl == "about:blank") return
+        if (!finishedUrl.isNullOrBlank()) lastUrl = finishedUrl
+        if (cont.isActive) {
+          cont.resume(PageLoadOutcome(true, httpStatus, lastUrl, null, false))
+        }
+      }
+
+      override fun onReceivedError(
+        view: WebView?,
+        request: WebResourceRequest?,
+        error: WebResourceError?
+      ) {
+        val reqUrl = request?.url?.toString()
+        if (reqUrl == "about:blank") return
+        if (request?.isForMainFrame == true && cont.isActive) {
+          val reason = "WebView error ${error?.errorCode ?: -1}: ${error?.description ?: "load failed"}"
+          cont.resume(PageLoadOutcome(false, httpStatus, lastUrl, reason, false))
+        }
+      }
+
+      override fun onRenderProcessGone(
+        view: WebView?,
+        detail: RenderProcessGoneDetail?
+      ): Boolean {
+        onRendererGone()
+        destroyCachedWebView(view)
+        if (cont.isActive) {
+          cont.resume(PageLoadOutcome(false, httpStatus, lastUrl, "Renderer process crashed", true))
+        }
+        return true
+      }
+    }
+    wv.loadUrl(url)
+  }
+
+  private fun recordRendererCrash() {
+    consecutiveRendererCrashes++
+    if (consecutiveRendererCrashes >= 2) {
+      cooldownUntilMs = System.currentTimeMillis() + 25_000L
+      consecutiveRendererCrashes = 0
+    }
+  }
+
+  private suspend fun runCatalogExtraction(
+    url: String,
+    extractorJs: String,
+    minItems: Int,
+    searchInputQuery: String?,
+    lastResult: AtomicReference<WebExtractionResult>
+  ): WebExtractionResult {
+    var wv: WebView? = null
+    var rendererGone = false
+    return try {
+      wv = getOrCreateWebView()
+      setRendererImportant(wv, important = true)
+      wv.onResume()
+
+      val load = loadPage(wv, url) {
+        rendererGone = true
+        recordRendererCrash()
+      }
+      if (load.rendererGone || rendererGone) {
+        return WebExtractionResult(
+          finalUrl = load.finalUrl,
+          httpStatus = load.httpStatus,
+          rendererCrashed = true,
+          errorReason = "Renderer process crashed"
+        ).also { lastResult.set(it) }
+      }
+      if (!load.finished) {
+        return WebExtractionResult(
+          finalUrl = load.finalUrl,
+          httpStatus = load.httpStatus,
+          errorReason = load.errorReason ?: "Failed to load page"
+        ).also { lastResult.set(it) }
+      }
+      consecutiveRendererCrashes = 0
+
+      // Install crash watcher for the polling phase so a mid-poll crash doesn't crash the process
+      wv.webViewClient = object : WebViewClient() {
+        override fun shouldInterceptRequest(
+          view: WebView?,
+          request: WebResourceRequest?
+        ): WebResourceResponse? {
+          val reqUrl = request?.url?.toString()
+          return if (AdBlockerEngine.isBlockedUrl(reqUrl)) AdBlockerEngine.emptyResponse()
+          else super.shouldInterceptRequest(view, request)
+        }
+
+        override fun onRenderProcessGone(
+          view: WebView?,
+          detail: RenderProcessGoneDetail?
+        ): Boolean {
+          rendererGone = true
+          recordRendererCrash()
+          destroyCachedWebView(view)
+          return true
+        }
+      }
+
+      // If caller requested interactive search-form submission (e.g. MangaMelon fallback), submit it now
+      if (!searchInputQuery.isNullOrBlank()) {
+        delay(500L)
+        var status = evaluateJsString(wv, SourceExtractionScripts.buildSearchFormSubmitJs(searchInputQuery))
+        if (status == "toggled") {
+          delay(450L)
+          status = evaluateJsString(wv, SourceExtractionScripts.buildSearchFormSubmitJs(searchInputQuery))
+        }
+        if (status == "submitted") {
+          delay(1_200L)
+        }
+      }
+
+      var sawChallenge = false
+      var cfWaitTicks = 0
+      var bestPayload: String? = null
+      var bestCount = 0
+      val targetMin = minItems.coerceAtLeast(1)
+
+      for (attempt in 0 until 28) {
+        if (rendererGone) break
+        val isCf = evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true"
+        if (isCf) {
+          sawChallenge = true
+          cfWaitTicks++
+          lastResult.set(
+            WebExtractionResult(
+              finalUrl = wv.url ?: load.finalUrl,
+              pageTitle = wv.title,
+              httpStatus = load.httpStatus,
+              challengeDetected = true,
+              errorReason = "Waiting for Cloudflare/security check"
+            )
+          )
+          // Stop waiting early for interactive checks so the verify popup can open promptly
+          if (cfWaitTicks >= 16) break
+          delay(450L)
+          continue
+        }
+        sawChallenge = false
+
+        val extracted = evaluateJsString(wv, extractorJs)
+        val count = SourceExtractionScripts.parseExtractedJsonArray(extracted).size
+        if (count > bestCount) {
+          bestCount = count
+          bestPayload = extracted
+        }
+
+        if (bestCount >= targetMin || (bestCount >= 1 && attempt >= 5)) {
+          // One quick settle scroll to hydrate a few more lazy-loaded cards
+          evaluateJsString(wv, "(function(){ window.scrollTo(0, 700); return 'ok'; })();")
+          delay(250L)
+          evaluateJsString(wv, "(function(){ window.scrollTo(0, 1500); return 'ok'; })();")
+          delay(200L)
+          val refreshed = evaluateJsString(wv, extractorJs)
+          val refreshedCount = SourceExtractionScripts.parseExtractedJsonArray(refreshed).size
+          if (refreshedCount >= bestCount) {
+            bestCount = refreshedCount
+            bestPayload = refreshed
+          }
+          break
+        }
+
+        if (attempt == 3 || attempt == 7 || attempt == 12 || attempt == 18) {
+          evaluateJsString(wv, "(function(){ window.scrollTo(0, ${(attempt + 1) * 180}); return 'ok'; })();")
+        }
+        delay(420L)
+      }
+
+      if (rendererGone) {
+        return WebExtractionResult(
+          finalUrl = load.finalUrl,
+          httpStatus = load.httpStatus,
+          rendererCrashed = true,
+          errorReason = "Renderer process crashed during extraction"
+        ).also { lastResult.set(it) }
+      }
+
+      KuroHttpClient.flushCookies()
+      val diag = captureDiagnostics(wv, load.finalUrl)
+      val stillCf = sawChallenge ||
+        evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true"
+
+      WebExtractionResult(
+        payload = if (bestCount > 0) bestPayload else null,
+        httpStatus = load.httpStatus,
+        finalUrl = diag.optString("url").ifBlank { load.finalUrl },
+        pageTitle = diag.optString("title").ifBlank { wv.title },
+        challengeDetected = stillCf && bestCount == 0,
+        linkCount = diag.optInt("links", 0),
+        imageCount = diag.optInt("imgs", 0),
+        textLength = diag.optInt("textLen", 0),
+        sampleLinks = diag.optString("sample", ""),
+        errorReason = when {
+          bestCount > 0 -> null
+          stillCf -> "Cloudflare or security verification required"
+          load.httpStatus != null && load.httpStatus >= 400 -> "HTTP ${load.httpStatus}"
+          else -> "0 titles matched (${diag.optInt("links")} links, ${diag.optInt("imgs")} imgs)"
+        }
+      ).also { lastResult.set(it) }
+    } catch (t: Throwable) {
+      WebExtractionResult(
+        finalUrl = url,
+        errorReason = t.message ?: t.javaClass.simpleName
+      ).also { lastResult.set(it) }
+    } finally {
+      resetWebViewQuietly(wv, rendererGone)
+    }
+  }
+
+  private suspend fun runApiFetch(
+    originUrl: String,
+    apiUrl: String,
+    lastResult: AtomicReference<WebExtractionResult>
+  ): WebExtractionResult {
+    var wv: WebView? = null
+    var rendererGone = false
+    return try {
+      wv = getOrCreateWebView()
+      setRendererImportant(wv, important = true)
+      wv.onResume()
+
+      // Step 1: Direct Chromium navigation to apiUrl (fast single round-trip)
+      val direct = loadPage(wv, apiUrl) {
+        rendererGone = true
+        recordRendererCrash()
+      }
+      if (direct.rendererGone || rendererGone) {
+        return WebExtractionResult(finalUrl = apiUrl, rendererCrashed = true, errorReason = "Renderer crashed")
+          .also { lastResult.set(it) }
+      }
+      if (direct.finished) {
+        for (i in 0 until 10) {
+          if (rendererGone) break
+          val isCf = evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true"
+          if (isCf) {
+            delay(450L)
+            continue
+          }
+          val raw = evaluateJsString(
+            wv,
+            "(function(){ return (document.body && document.body.innerText) || (document.documentElement && document.documentElement.textContent) || ''; })();"
+          )?.trim()
+          if (!raw.isNullOrBlank() && raw.startsWith("{")) {
+            KuroHttpClient.flushCookies()
+            return WebExtractionResult(
+              payload = raw,
+              httpStatus = direct.httpStatus ?: 200,
+              finalUrl = wv.url ?: apiUrl,
+              pageTitle = wv.title
+            ).also { lastResult.set(it) }
+          }
+          delay(250L)
+        }
+      }
+
+      // Step 2: Load originUrl and call fetch(apiUrl)
+      val originLoad = loadPage(wv, originUrl) {
+        rendererGone = true
+        recordRendererCrash()
+      }
+      if (originLoad.rendererGone || rendererGone) {
+        return WebExtractionResult(finalUrl = originUrl, rendererCrashed = true, errorReason = "Renderer crashed")
+          .also { lastResult.set(it) }
+      }
+      if (!originLoad.finished) {
+        return WebExtractionResult(
+          finalUrl = originLoad.finalUrl,
+          httpStatus = originLoad.httpStatus,
+          errorReason = originLoad.errorReason ?: direct.errorReason ?: "Failed to load origin"
+        ).also { lastResult.set(it) }
+      }
+
+      var cfTicks = 0
+      while (cfTicks < 12 && !rendererGone) {
+        if (evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) != "true") break
+        delay(450L)
+        cfTicks++
+      }
+      if (evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true") {
+        return WebExtractionResult(
+          finalUrl = wv.url ?: originUrl,
+          pageTitle = wv.title,
+          httpStatus = originLoad.httpStatus,
+          challengeDetected = true,
+          errorReason = "Cloudflare verification required"
+        ).also { lastResult.set(it) }
+      }
+
+      val quoted = JSONObject.quote(apiUrl)
+      evaluateJsString(
+        wv,
+        """
+        (function() {
+          window.__kuroFetch = { done: false, status: 0, body: '', err: '' };
+          fetch($quoted, { headers: { 'Accept': 'application/json' } })
+            .then(function(r) {
+              return r.text().then(function(t) {
+                window.__kuroFetch = { done: true, status: r.status, body: t, err: '' };
+              });
+            })
+            .catch(function(e) {
+              window.__kuroFetch = { done: true, status: 0, body: '', err: String(e) };
+            });
+          return 'ok';
+        })();
+        """.trimIndent()
+      )
+
+      var fetchJson: String? = null
+      for (i in 0 until 20) {
+        if (rendererGone) break
+        val done = evaluateJsString(wv, "(function(){ return window.__kuroFetch && window.__kuroFetch.done ? 'true' : 'false'; })();")
+        if (done == "true") {
+          fetchJson = evaluateJsString(wv, "(function(){ return JSON.stringify(window.__kuroFetch); })();")
+          break
+        }
+        delay(300L)
+      }
+
+      if (!fetchJson.isNullOrBlank()) {
+        val obj = runCatching { JSONObject(fetchJson) }.getOrNull()
+        val status = obj?.optInt("status", 0) ?: 0
+        val body = obj?.optString("body", "").orEmpty().trim()
+        val err = obj?.optString("err", "").orEmpty().trim()
+        if (body.startsWith("{")) {
+          KuroHttpClient.flushCookies()
+          return WebExtractionResult(
+            payload = body,
+            httpStatus = status.takeIf { it > 0 },
+            finalUrl = apiUrl,
+            pageTitle = wv.title
+          ).also { lastResult.set(it) }
+        }
+        return WebExtractionResult(
+          finalUrl = apiUrl,
+          httpStatus = status.takeIf { it > 0 } ?: direct.httpStatus,
+          pageTitle = wv.title,
+          errorReason = err.ifBlank { "fetch returned HTTP $status" }
+        ).also { lastResult.set(it) }
+      }
+
+      WebExtractionResult(
+        finalUrl = apiUrl,
+        httpStatus = direct.httpStatus,
+        pageTitle = wv.title,
+        errorReason = direct.errorReason ?: "Browser fetch returned no response"
+      ).also { lastResult.set(it) }
+    } catch (t: Throwable) {
+      WebExtractionResult(finalUrl = apiUrl, errorReason = t.message).also { lastResult.set(it) }
+    } finally {
+      resetWebViewQuietly(wv, rendererGone)
+    }
+  }
+
+  private suspend fun runLegacyExtraction(
     url: String,
     jsScript: String,
     minReadyCheckJs: String
@@ -104,98 +671,69 @@ class HeadlessWebScraper(private val appContext: Context) {
     var rendererGone = false
     return try {
       wv = getOrCreateWebView()
+      setRendererImportant(wv, important = true)
       wv.onResume()
-
-      val pageFinished = suspendCancellableCoroutine<Boolean> { cont ->
-        wv.webViewClient = object : WebViewClient() {
-          override fun shouldInterceptRequest(
-            view: WebView?,
-            request: WebResourceRequest?
-          ): WebResourceResponse? {
-            val reqUrl = request?.url?.toString()
-            if (AdBlockerEngine.isBlockedUrl(reqUrl)) {
-              return AdBlockerEngine.emptyResponse()
-            }
-            return super.shouldInterceptRequest(view, request)
-          }
-
-          override fun onPageFinished(view: WebView?, finishedUrl: String?) {
-            if (finishedUrl == "about:blank") return
-            if (cont.isActive) cont.resume(true)
-          }
-
-          override fun onReceivedError(
-            view: WebView?,
-            request: WebResourceRequest?,
-            error: WebResourceError?
-          ) {
-            val reqUrl = request?.url?.toString()
-            if (reqUrl == "about:blank") return
-            if (request?.isForMainFrame == true && cont.isActive) {
-              cont.resume(false)
-            }
-          }
-
-          override fun onRenderProcessGone(
-            view: WebView?,
-            detail: RenderProcessGoneDetail?
-          ): Boolean {
-            rendererGone = true
-            consecutiveRendererCrashes++
-            if (consecutiveRendererCrashes >= 2) {
-              cooldownUntilMs = System.currentTimeMillis() + 45_000L
-              consecutiveRendererCrashes = 0
-            }
-            cachedWebView = null
-            try {
-              (view?.parent as? ViewGroup)?.removeView(view)
-              view?.destroy()
-            } catch (_: Throwable) {
-            }
-            if (cont.isActive) cont.resume(false)
-            return true
-          }
-        }
-        wv.loadUrl(url)
+      val load = loadPage(wv, url) {
+        rendererGone = true
+        recordRendererCrash()
       }
-
-      if (!pageFinished || rendererGone) return null
+      if (!load.finished || load.rendererGone || rendererGone) return null
       consecutiveRendererCrashes = 0
 
       var attempts = 0
-      while (attempts < 14 && !rendererGone) {
-        val ready = evaluateJsString(wv, minReadyCheckJs)
-        if (ready == "true") break
+      while (attempts < 28 && !rendererGone) {
+        if (evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true") {
+          delay(450L)
+          attempts++
+          continue
+        }
+        if (evaluateJsString(wv, minReadyCheckJs) == "true") break
+        if (attempts == 4 || attempts == 10 || attempts == 18) {
+          evaluateJsString(wv, "(function(){ window.scrollTo(0, ${attempts * 200}); return 'ok'; })();")
+        }
         delay(350L)
         attempts++
       }
-
       if (rendererGone) return null
-
-      // Trigger progressive lazy-loading observers across the page
-      for (y in listOf(500, 1800)) {
-        if (rendererGone) return null
+      for (y in listOf(500, 1400, 2400)) {
         evaluateJsString(wv, "(function(){ window.scrollTo(0, $y); return 'ok'; })();")
         delay(120L)
       }
-
-      if (rendererGone) return null
-
-      CookieManager.getInstance().flush()
+      KuroHttpClient.flushCookies()
       evaluateJsString(wv, jsScript)
     } catch (_: Throwable) {
       null
     } finally {
-      if (!rendererGone && wv != null) {
-        withContext(NonCancellable + Dispatchers.Main) {
-          try {
-            wv.webViewClient = WebViewClient()
-            wv.stopLoading()
-            wv.loadUrl("about:blank")
-            wv.onPause()
-          } catch (_: Throwable) {
-          }
-        }
+      resetWebViewQuietly(wv, rendererGone)
+    }
+  }
+
+  private suspend fun captureDiagnostics(wv: WebView, fallbackUrl: String?): JSONObject {
+    val raw = evaluateJsString(wv, SourceExtractionScripts.PAGE_DIAGNOSTIC_JS)
+    return runCatching { if (!raw.isNullOrBlank()) JSONObject(raw) else JSONObject() }
+      .getOrDefault(JSONObject().put("url", fallbackUrl ?: ""))
+  }
+
+  private fun setRendererImportant(wv: WebView, important: Boolean) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      runCatching {
+        wv.setRendererPriorityPolicy(
+          if (important) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND,
+          false
+        )
+      }
+    }
+  }
+
+  private suspend fun resetWebViewQuietly(wv: WebView?, rendererGone: Boolean) {
+    if (rendererGone || wv == null) return
+    withContext(NonCancellable + Dispatchers.Main) {
+      try {
+        setRendererImportant(wv, important = false)
+        wv.webViewClient = WebViewClient()
+        wv.stopLoading()
+        wv.loadUrl("about:blank")
+      } catch (_: Throwable) {
       }
     }
   }
@@ -226,151 +764,66 @@ class HeadlessWebScraper(private val appContext: Context) {
     }
 
   companion object {
-    const val ASURA_CATALOG_READY_JS =
-      "(function(){ return (document.querySelectorAll('a[href*=\"series/\"]').length >= 3) ? 'true' : 'false'; })();"
+    @Volatile
+    private var hostActivityRef: WeakReference<Activity>? = null
 
-    const val ASURA_CATALOG_EXTRACT_JS = """
-      (function() {
-        var links = document.querySelectorAll('a[href*="series/"]');
-        var out = [];
-        var seen = {};
-        for (var i = 0; i < links.length; i++) {
-          var a = links[i];
-          var href = a.getAttribute('href') || '';
-          if (!href || href.indexOf('/chapter/') !== -1) continue;
-          var abs = href.indexOf('http') === 0 ? href : (window.location.origin + (href.indexOf('/') === 0 ? href : '/' + href));
-          var norm = abs.split('?')[0].replace(/\/+$/, '');
-          if (seen[norm]) continue;
-          var img = a.querySelector('img');
-          if (!img && a.parentElement) img = a.parentElement.querySelector('img');
-          var cover = '';
-          if (img) {
-            cover = img.getAttribute('data-src') || img.getAttribute('src') || '';
-            if (cover.indexOf('//') === 0) cover = 'https:' + cover;
-            else if (cover.indexOf('/') === 0) cover = window.location.origin + cover;
-          }
-          var titleEl = a.querySelector('span.font-bold, span.font-medium, h3, h4, p') || a;
-          var title = (titleEl.textContent || '').replace(/\s+/g, ' ').trim();
-          if (!title && img) title = (img.getAttribute('alt') || '').trim();
-          if (title.length < 2 || title.toLowerCase().indexOf('chapter') === 0) continue;
-          seen[norm] = true;
-          out.push({ title: title, url: norm, cover: cover });
-          if (out.length >= 24) break;
+    @Volatile
+    private var activeScraperRef: WeakReference<HeadlessWebScraper>? = null
+
+    @Volatile
+    private var cachedWebView: WebView? = null
+
+    @Volatile
+    private var cachedContextWrapper: MutableContextWrapper? = null
+
+    @Volatile
+    private var cachedHostView: FrameLayout? = null
+
+    fun attachHostActivity(activity: Activity) {
+      KuroHttpClient.resolveBrowserUserAgent(activity)
+      hostActivityRef = WeakReference(activity)
+      cachedContextWrapper?.baseContext = activity
+    }
+
+    fun detachHostActivity(activity: Activity) {
+      if (hostActivityRef?.get() === activity) {
+        hostActivityRef = null
+      }
+      try {
+        val host = cachedHostView
+        val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content)
+        val decorRoot = activity.window?.decorView as? ViewGroup
+        if (host != null && (host.parent === contentRoot || host.parent === decorRoot)) {
+          (host.parent as? ViewGroup)?.removeView(host)
         }
-        return JSON.stringify(out);
-      })();
-    """
-
-    const val ASURA_CHAPTERS_READY_JS =
-      "(function(){ return (document.querySelectorAll('a[href*=\"/chapter/\"]').length >= 1) ? 'true' : 'false'; })();"
-
-    const val ASURA_CHAPTERS_EXTRACT_JS = """
-      (function() {
-        var links = document.querySelectorAll('a[href*="/chapter/"]');
-        var chapters = [];
-        var seen = {};
-        for (var i = 0; i < links.length; i++) {
-          var a = links[i];
-          var href = a.getAttribute('href') || '';
-          if (!href) continue;
-          var abs = href.indexOf('http') === 0 ? href : (window.location.origin + (href.indexOf('/') === 0 ? href : '/' + href));
-          var norm = abs.split('?')[0].replace(/\/+$/, '');
-          if (seen[norm]) continue;
-          seen[norm] = true;
-          var txt = (a.textContent || '').replace(/\s+/g, ' ').trim();
-          chapters.push({ title: txt, url: norm });
-        }
-        var synEl = document.querySelector('span.font-medium.text-sm, div.col-span-12 p, [class*="synopsis"], .summary__content');
-        var synopsis = synEl ? (synEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-        var imgEl = document.querySelector('img[alt*="poster"], img[src*="storage/media"], .summary_image img');
-        var cover = imgEl ? (imgEl.getAttribute('src') || imgEl.getAttribute('data-src') || '') : '';
-        return JSON.stringify({ synopsis: synopsis, cover: cover, chapters: chapters });
-      })();
-    """
-
-    const val MELON_CATALOG_READY_JS =
-      "(function(){ return (document.querySelectorAll('a[href*=\"/manga/\"], a[href*=\"/series/\"]').length >= 3) ? 'true' : 'false'; })();"
-
-    const val MELON_CATALOG_EXTRACT_JS = """
-      (function() {
-        var cards = document.querySelectorAll('.page-item-detail, .c-tabs-item__content, .bsx, .manga-item, article');
-        var out = [];
-        var seen = {};
-        function addEntry(href, title, cover) {
-          if (!href || href.indexOf('/chapter') !== -1) return;
-          var abs = href.indexOf('http') === 0 ? href : (window.location.origin + (href.indexOf('/') === 0 ? href : '/' + href));
-          var norm = abs.split('?')[0].replace(/\/+$/, '');
-          if (seen[norm]) return;
-          var cleanTitle = (title || '').replace(/\s+/g, ' ').trim();
-          if (cleanTitle.length < 2) return;
-          if (cover && cover.indexOf('//') === 0) cover = 'https:' + cover;
-          else if (cover && cover.indexOf('/') === 0) cover = window.location.origin + cover;
-          seen[norm] = true;
-          out.push({ title: cleanTitle, url: norm, cover: cover || '' });
-        }
-        for (var i = 0; i < cards.length; i++) {
-          var c = cards[i];
-          var a = c.querySelector('a[href*="/manga/"], a[href*="/series/"], a[href*="/comic/"]');
-          if (!a) continue;
-          var img = c.querySelector('img');
-          var cover = img ? (img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.getAttribute('src') || '') : '';
-          var t = a.getAttribute('title') || (c.querySelector('h3, h4, .post-title, .tt') || a).textContent || '';
-          addEntry(a.getAttribute('href'), t, cover);
-          if (out.length >= 24) break;
-        }
-        if (out.length === 0) {
-          var allLinks = document.querySelectorAll('a[href*="/manga/"], a[href*="/series/"]');
-          for (var j = 0; j < allLinks.length; j++) {
-            var lnk = allLinks[j];
-            var im = lnk.querySelector('img');
-            var cov = im ? (im.getAttribute('data-src') || im.getAttribute('src') || '') : '';
-            var tt = lnk.getAttribute('title') || lnk.textContent || (im ? im.getAttribute('alt') : '');
-            addEntry(lnk.getAttribute('href'), tt, cov);
-            if (out.length >= 24) break;
-          }
-        }
-        return JSON.stringify(out);
-      })();
-    """
-
-    const val MELON_CHAPTERS_READY_JS =
-      "(function(){ return (document.querySelectorAll('.wp-manga-chapter a, li.wp-manga-chapter a, a[href*=\"chapter\"]').length >= 1) ? 'true' : 'false'; })();"
-
-    const val MELON_CHAPTERS_EXTRACT_JS = """
-      (function() {
-        var links = document.querySelectorAll('.wp-manga-chapter a, li.wp-manga-chapter a, .eplister a, a[href*="chapter"]');
-        var chapters = [];
-        var seen = {};
-        for (var i = 0; i < links.length; i++) {
-          var a = links[i];
-          var href = a.getAttribute('href') || '';
-          if (!href || href === '#') continue;
-          var abs = href.indexOf('http') === 0 ? href : (window.location.origin + (href.indexOf('/') === 0 ? href : '/' + href));
-          var norm = abs.split('?')[0].replace(/\/+$/, '');
-          if (seen[norm]) continue;
-          seen[norm] = true;
-          var txt = (a.textContent || '').replace(/\s+/g, ' ').trim();
-          chapters.push({ title: txt, url: norm });
-        }
-        var synEl = document.querySelector('.summary__content, .description-summary, .entry-content');
-        var synopsis = synEl ? (synEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
-        var imgEl = document.querySelector('.summary_image img, .thumb img');
-        var cover = imgEl ? (imgEl.getAttribute('data-src') || imgEl.getAttribute('src') || '') : '';
-        return JSON.stringify({ synopsis: synopsis, cover: cover, chapters: chapters });
-      })();
-    """
-
-    const val CHAPTER_PAGES_READY_JS =
-      "(function(){ return (document.querySelectorAll('.reading-content img, #readerarea img, .chapter-content img, img.js-page, img[src*=\"storage/media\"], img[data-src*=\"http\"], section img[src*=\"http\"]').length >= 2) ? 'true' : 'false'; })();"
-
-    fun parseExtractedJsonArray(json: String?): List<JSONObject> {
-      if (json.isNullOrBlank()) return emptyList()
-      return try {
-        val arr = JSONArray(json)
-        (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-      } catch (_: Exception) {
-        emptyList()
+        cachedContextWrapper?.baseContext = activity.applicationContext
+      } catch (_: Throwable) {
       }
     }
+
+    private fun destroyCachedWebView(view: WebView?) {
+      cachedWebView = null
+      try {
+        (view?.parent as? ViewGroup)?.removeView(view)
+        view?.destroy()
+      } catch (_: Throwable) {
+      }
+    }
+
+    fun clearAllCooldowns() {
+      activeScraperRef?.get()?.clearCooldowns()
+    }
+
+    // Delegated constants preserving existing caller compatibility
+    const val ASURA_CATALOG_EXTRACT_JS = SourceExtractionScripts.ASURA_CATALOG_EXTRACT_JS
+    const val ASURA_CHAPTERS_READY_JS = SourceExtractionScripts.ASURA_CHAPTERS_READY_JS
+    const val ASURA_CHAPTERS_EXTRACT_JS = SourceExtractionScripts.ASURA_CHAPTERS_EXTRACT_JS
+    const val MELON_CATALOG_EXTRACT_JS = SourceExtractionScripts.MELON_CATALOG_EXTRACT_JS
+    const val MELON_CHAPTERS_READY_JS = SourceExtractionScripts.MELON_CHAPTERS_READY_JS
+    const val MELON_CHAPTERS_EXTRACT_JS = SourceExtractionScripts.MELON_CHAPTERS_EXTRACT_JS
+    const val MANGADEX_CATALOG_EXTRACT_JS = SourceExtractionScripts.MANGADEX_CATALOG_EXTRACT_JS
+    const val CHAPTER_PAGES_READY_JS = SourceExtractionScripts.CHAPTER_PAGES_READY_JS
+
+    fun parseExtractedJsonArray(json: String?) = SourceExtractionScripts.parseExtractedJsonArray(json)
   }
 }

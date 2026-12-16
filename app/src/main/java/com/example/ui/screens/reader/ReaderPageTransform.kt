@@ -408,12 +408,36 @@ fun LiveWebComicPageItem(
     targetLang = targetLang
   )
 
-  val request = remember(imageUrl, retryTrigger) {
-    ImageRequest.Builder(context)
-      .data(imageUrl)
+  val request = remember(imageUrl, retryTrigger, manga.sourceName, chapter.sourceUrl) {
+    val modelData: Any = if (imageUrl.startsWith("file://")) {
+      java.io.File(imageUrl.removePrefix("file://"))
+    } else {
+      imageUrl
+    }
+    val builder = ImageRequest.Builder(context)
+      .data(modelData)
       .setParameter("retry", retryTrigger)
       .crossfade(true)
-      .build()
+
+    if (imageUrl.startsWith("http")) {
+      val referer = when (manga.sourceName.uppercase()) {
+        "ASURA" -> "https://asuracomic.net/"
+        "MANGAMELON" -> "https://mangamelon.com/"
+        "WEEBCENTRAL" -> "https://weebcentral.com/"
+        "MANGAPILL" -> "https://mangapill.com/"
+        "MANGADEX" -> "https://mangadex.org/"
+        else -> {
+          val src = chapter.sourceUrl ?: manga.sourceUrl
+          if (!src.isNullOrBlank() && src.startsWith("http")) {
+            Regex("""^(https?://[^/]+/?)""").find(src)?.groupValues?.get(1)
+          } else null
+        }
+      }
+      if (!referer.isNullOrBlank()) {
+        builder.addHeader("Referer", referer)
+      }
+    }
+    builder.build()
   }
 
   Box(
