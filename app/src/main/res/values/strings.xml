@@ -1,0 +1,10 @@
+<resources>
+    <string name="app_name">KuroManga</string>
+    <string name="app_updates_title">App Updates (GitHub)</string>
+    <string name="app_updates_repo_label">Source: YashMane424/KuroManga</string>
+    <string name="app_updates_check_button">Check</string>
+    <string name="app_updates_checking">Checking GitHub releases…</string>
+    <string name="app_updates_download_apk">Download APK</string>
+    <string name="app_updates_view_release">View Release</string>
+    <string name="app_updates_later">Later</string>
+</resources>

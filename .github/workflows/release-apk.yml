@@ -1,0 +1,83 @@
+name: Build & Release KuroManga APK
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "**.md"
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version_name:
+        description: "Optional version name (e.g. 1.1.0). Defaults to 1.0.<run_number>."
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Determine version & patch CI build version
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG_NAME="${{ github.ref_name }}"
+            VER_NAME="${TAG_NAME#v}"
+            VER_NAME="${VER_NAME#V}"
+          elif [ -n "${{ inputs.version_name }}" ]; then
+            VER_NAME="${{ inputs.version_name }}"
+            VER_NAME="${VER_NAME#v}"
+            TAG_NAME="v${VER_NAME}"
+          else
+            VER_NAME="1.0.${{ github.run_number }}"
+            TAG_NAME="v${VER_NAME}"
+          fi
+          VER_CODE=$((1 + ${{ github.run_number }}))
+          echo "TAG_NAME=$TAG_NAME" >> "$GITHUB_ENV"
+          echo "VER_NAME=$VER_NAME" >> "$GITHUB_ENV"
+          echo "VER_CODE=$VER_CODE" >> "$GITHUB_ENV"
+
+          sed -i -E "s/versionCode = [0-9]+/versionCode = ${VER_CODE}/" app/build.gradle.kts
+          sed -i -E "s/versionName = \"[^\"]+\"/versionName = \"${VER_NAME}\"/" app/build.gradle.kts
+
+      - name: Restore debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          else
+            keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Build APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare release APK
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk "KuroManga-${TAG_NAME}.apk"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          name: KuroManga ${{ env.TAG_NAME }}
+          generate_release_notes: true
+          files: KuroManga-${{ env.TAG_NAME }}.apk

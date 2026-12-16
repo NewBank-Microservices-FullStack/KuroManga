@@ -1,0 +1,6 @@
+{
+  "name": "KuroManga",
+  "description": "Ad-free dark-mode manga, manhwa & donghua browser with offline reading, progress sync, and AI recommendation engine.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
