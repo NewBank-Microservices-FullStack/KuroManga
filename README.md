@@ -18,10 +18,10 @@ Android manga reader app built with Gradle, managed under [NewBank-Microservices
 
 Make sure you have a compatible JDK and Android SDK installed, then run a debug build from the project root:
 
-```bash
+
 ./gradlew assembleDebug
 
-```
+
 
 On Windows, use `gradlew.bat assembleDebug`.
 
