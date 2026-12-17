@@ -2,33 +2,34 @@ package com.example.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// AMOLED / Dark Manga Theme Palette
-val CookieAmoledBlack = Color(0xFF08070C)
-val CookieBackgroundDark = Color(0xFF0F0E17)
-val CookieSurfaceDark = Color(0xFF171622)
-val CookieSurfaceVariantDark = Color(0xFF222033)
-val CookieSurfaceHighlight = Color(0xFF2C2942)
+// Eye-soothing warm-ink & matte-charcoal palette (low glare for long reading sessions)
+val CookieAmoledBlack = Color(0xFF000000)
+val CookieBackgroundDark = Color(0xFF121316)
+val CookieSurfaceDark = Color(0xFF191B20)
+val CookieSurfaceVariantDark = Color(0xFF21242B)
+val CookieSurfaceHighlight = Color(0xFF2B2F38)
+val CookieHairlineDark = Color(0xFF23262E)
 
-// Brand Accents
-val CookieGold = Color(0xFFFFB347)
-val CookieGoldLight = Color(0xFFFFCB7A)
-val CookieGoldDark = Color(0xFFE59828)
+// Soft, desaturated accents (keeps token names compatible across reader & voice components)
+val CookieGold = Color(0xFFD9A96A)
+val CookieGoldLight = Color(0xFFEBD0A7)
+val CookieGoldDark = Color(0xFFB38347)
 
-val NeonViolet = Color(0xFFA855F7)
-val NeonVioletGlow = Color(0xFFC084FC)
-val ElectricCyan = Color(0xFF38BDF8)
-val EmeraldGreen = Color(0xFF10B981)
-val CoralRose = Color(0xFFF43F5E)
+val NeonViolet = Color(0xFFA799C9)
+val NeonVioletGlow = Color(0xFFC5BBE0)
+val ElectricCyan = Color(0xFF82AFC2)
+val EmeraldGreen = Color(0xFF7CB490)
+val CoralRose = Color(0xFFD47A84)
 
-// Text Colors
-val TextPrimaryDark = Color(0xFFF8FAFC)
-val TextSecondaryDark = Color(0xFF94A3B8)
-val TextMutedDark = Color(0xFF64748B)
+// Gentle off-white text colors (reduces harsh contrast fatigue)
+val TextPrimaryDark = Color(0xFFE7E8EC)
+val TextSecondaryDark = Color(0xFF9EA3B0)
+val TextMutedDark = Color(0xFF6E7482)
 
 // Reader Themes
 val ReaderAmoledBg = Color(0xFF000000)
-val ReaderSlateBg = Color(0xFF12111A)
-val ReaderSepiaBg = Color(0xFF231E18)
-val ReaderSepiaText = Color(0xFFE8DCC8)
-val ReaderLightBg = Color(0xFFF6F6F8)
-val ReaderLightText = Color(0xFF18181B)
+val ReaderSlateBg = Color(0xFF121316)
+val ReaderSepiaBg = Color(0xFF221D17)
+val ReaderSepiaText = Color(0xFFE5D9C5)
+val ReaderLightBg = Color(0xFFF4F3EF)
+val ReaderLightText = Color(0xFF1E1F24)

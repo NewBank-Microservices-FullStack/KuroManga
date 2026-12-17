@@ -74,13 +74,11 @@ object SourceExtractionScripts {
         var im = imgs[k];
         if (im.closest && im.closest('header, nav, footer, aside')) continue;
         var rect = im.getBoundingClientRect ? im.getBoundingClientRect() : null;
-        var w = rect ? rect.width : (im.naturalWidth || 0);
-        var h = rect ? rect.height : (im.naturalHeight || 0);
-        if (w < 48 || h < 64) {
-          if ((im.naturalWidth || 0) < 80 || (im.naturalHeight || 0) < 100) continue;
-          w = im.naturalWidth;
-          h = im.naturalHeight;
-        }
+        var attrW = parseInt(im.getAttribute('width') || '0', 10) || 0;
+        var attrH = parseInt(im.getAttribute('height') || '0', 10) || 0;
+        var w = (rect && rect.width >= 48) ? rect.width : (im.naturalWidth || attrW || 0);
+        var h = (rect && rect.height >= 64) ? rect.height : (im.naturalHeight || attrH || 0);
+        if (w < 48 || h < 64) continue;
         if (h > 0 && (w / h) > 1.35) continue;
         var src = im.getAttribute('data-src') || im.getAttribute('data-lazy-src') || im.getAttribute('data-original') || im.currentSrc || im.getAttribute('src') || '';
         if (!src || src.indexOf('data:') === 0 || /logo|avatar|icon|emoji|spinner|banner|blank\.gif|\.svg/i.test(src)) continue;

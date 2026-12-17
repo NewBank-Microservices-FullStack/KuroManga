@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,35 +13,29 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Brightness4
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Security
-import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,22 +48,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.BuildConfig
 import com.example.data.local.HistoryEntity
-import com.example.data.local.MangaEntity
-import com.example.data.model.ReaderBackground
 import com.example.data.model.ReaderMode
+import com.example.data.remote.AppUpdateState
 import com.example.ui.MangaViewModel
-import com.example.ui.components.AppUpdateCard
+import com.example.ui.components.KuroScreenHeader
 import com.example.ui.components.openExternalUrl
-import com.example.ui.theme.CookieGold
-import com.example.ui.theme.CookieSurfaceHighlight
-import com.example.ui.theme.CookieSurfaceVariantDark
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.TextMutedDark
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -78,371 +70,461 @@ fun DownloadsHistoryScreen(
   viewModel: MangaViewModel,
   onOpenDetails: (String) -> Unit,
   onResumeHistory: ((String, String, Int) -> Unit)? = null,
+  onOpenDrawer: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val downloadedMangas by viewModel.downloadedMangas.collectAsStateWithLifecycle()
   val history by viewModel.readingHistory.collectAsStateWithLifecycle()
   val amoledMode by viewModel.amoledModeEnabled.collectAsStateWithLifecycle()
+  val isOfflineOnly by viewModel.isOfflineOnlyMode.collectAsStateWithLifecycle()
   val readerMode by viewModel.readerMode.collectAsStateWithLifecycle()
-  val readerBackground by viewModel.readerBackground.collectAsStateWithLifecycle()
   val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
   val context = LocalContext.current
 
   var showClearDownloadsDialog by remember { mutableStateOf(false) }
   var showClearHistoryDialog by remember { mutableStateOf(false) }
 
-  val totalStorageBytes = downloadedMangas.sumOf { it.storageSizeBytes }
-  val totalStorageMB = totalStorageBytes / (1024 * 1024)
+  val totalStorageMB = downloadedMangas.sumOf { it.storageSizeBytes } / (1024 * 1024)
 
-  LazyColumn(
+  BoxWithConstraints(
     modifier = modifier
       .fillMaxSize()
+      .background(MaterialTheme.colorScheme.background)
       .testTag("downloads_history_screen"),
-    contentPadding = PaddingValues(bottom = 90.dp)
+    contentAlignment = Alignment.TopCenter
   ) {
-    // Header
-    item {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Column {
-          Text(
-            text = "Storage & History",
-            style = MaterialTheme.typography.titleLarge,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground
-          )
-          Text(
-            text = "Manage offline files, reading history, and reader themes",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-        }
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxSize()
+        .widthIn(max = 840.dp),
+      contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+      item(key = "storage_header") {
+        KuroScreenHeader(
+          title = "Storage & History",
+          onOpenDrawer = onOpenDrawer
+        )
       }
-    }
 
-    // Offline Storage Card
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp)
-          .clip(RoundedCornerShape(16.dp))
-          .testTag("offline_storage_card"),
-        colors = CardDefaults.cardColors(containerColor = CookieSurfaceVariantDark)
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+      // Offline storage section (borderless, hairline-divided)
+      item(key = "offline_storage_section") {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .testTag("offline_storage_card")
+        ) {
           Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Box(
-                modifier = Modifier
-                  .size(34.dp)
-                  .clip(CircleShape)
-                  .background(EmeraldGreen.copy(alpha = 0.2f)),
-                contentAlignment = Alignment.Center
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "Offline storage",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+              )
+              Text(
+                text = "$totalStorageMB MB across ${downloadedMangas.size} series",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMutedDark
+              )
+            }
+            if (downloadedMangas.isNotEmpty() || totalStorageMB > 0) {
+              TextButton(
+                onClick = { showClearDownloadsDialog = true },
+                modifier = Modifier.testTag("clear_all_downloads_button")
               ) {
+                Text(
+                  text = "Clear all",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = CoralRose
+                )
+              }
+            }
+          }
+
+          downloadedMangas.forEachIndexed { idx, manga ->
+            val mb = manga.storageSizeBytes / (1024 * 1024)
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenDetails(manga.id) }
+                .padding(start = 18.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = manga.title,
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onBackground,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                  text = "${manga.downloadedChaptersCount} ch · $mb MB",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextMutedDark
+                )
+              }
+              IconButton(onClick = { viewModel.removeDownload("all", manga.id) }) {
                 Icon(
-                  imageVector = Icons.Default.Storage,
-                  contentDescription = null,
-                  tint = EmeraldGreen,
+                  imageVector = Icons.Outlined.DeleteOutline,
+                  contentDescription = "Remove download",
+                  tint = TextMutedDark,
                   modifier = Modifier.size(18.dp)
                 )
               }
-              Spacer(modifier = Modifier.width(10.dp))
-              Column {
-                Text(
-                  text = "Offline Storage Used",
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                  text = "$totalStorageMB MB across ${downloadedMangas.size} series",
-                  style = MaterialTheme.typography.bodySmall,
-                  color = CookieGold
-                )
-              }
             }
-
-            if (totalStorageMB > 0) {
-              OutlinedButton(
-                onClick = { showClearDownloadsDialog = true },
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = CoralRose),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                modifier = Modifier.testTag("clear_all_downloads_button")
-              ) {
-                Text("Clean Cache", fontSize = 11.sp)
-              }
-            }
-          }
-
-          if (downloadedMangas.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(12.dp))
-            Text(
-              text = "Downloaded Series",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(6.dp))
-            for (manga in downloadedMangas) {
-              val mb = manga.storageSizeBytes / (1024 * 1024)
-              Row(
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(vertical = 4.dp)
-                  .clip(RoundedCornerShape(8.dp))
-                  .background(CookieSurfaceHighlight)
-                  .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Column(modifier = Modifier.weight(1f)) {
-                  Text(
-                    text = manga.title,
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                  )
-                  Text(
-                    text = "${manga.downloadedChaptersCount} chapters • ${mb} MB",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                  )
-                }
-                IconButton(
-                  onClick = { viewModel.removeDownload("all", manga.id) }
-                ) {
-                  Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = "Remove download",
-                    tint = CoralRose,
-                    modifier = Modifier.size(18.dp)
-                  )
-                }
-              }
-            }
-          }
-        }
-      }
-    }
-
-    // Reader & Dark Theme Preferences
-    item {
-      Spacer(modifier = Modifier.height(8.dp))
-      Text(
-        text = "Reading & Appearance Preferences",
-        style = MaterialTheme.typography.titleMedium,
-        fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-      )
-
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 4.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          // AMOLED Mode
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Column {
-              Text(
-                text = "Pure AMOLED Dark Mode",
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface
-              )
-              Text(
-                text = "Deep pitch-black (#000000) for OLED battery saving",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (idx < downloadedMangas.lastIndex) {
+              HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                thickness = 0.5.dp,
+                modifier = Modifier.padding(horizontal = 18.dp)
               )
             }
-            Switch(
-              checked = amoledMode,
-              onCheckedChange = { viewModel.toggleAmoledMode() },
-              colors = SwitchDefaults.colors(checkedThumbColor = CookieGold),
-              modifier = Modifier.testTag("amoled_toggle")
-            )
           }
 
-          Spacer(modifier = Modifier.height(12.dp))
-
-          // Default Reader Mode
-          Text(
-            text = "Default Reader Direction",
-            style = MaterialTheme.typography.bodySmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-          )
-          Spacer(modifier = Modifier.height(6.dp))
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-          ) {
-            ReaderModeOption(
-              label = "Webtoon",
-              isSelected = readerMode == ReaderMode.WEBTOON,
-              onClick = { viewModel.setReaderMode(ReaderMode.WEBTOON) },
-              modifier = Modifier.weight(1f)
-            )
-            ReaderModeOption(
-              label = "Manga (RTL)",
-              isSelected = readerMode == ReaderMode.MANGA_RTL,
-              onClick = { viewModel.setReaderMode(ReaderMode.MANGA_RTL) },
-              modifier = Modifier.weight(1f)
-            )
-            ReaderModeOption(
-              label = "Comic (LTR)",
-              isSelected = readerMode == ReaderMode.COMIC_LTR,
-              onClick = { viewModel.setReaderMode(ReaderMode.COMIC_LTR) },
-              modifier = Modifier.weight(1f)
-            )
-          }
-        }
-      }
-    }
-
-    // GitHub App Updates Card
-    item {
-      Spacer(modifier = Modifier.height(8.dp))
-      AppUpdateCard(
-        updateState = appUpdateState,
-        onCheckUpdates = { viewModel.checkForAppUpdates(manual = true) },
-        onDownloadApk = { url -> openExternalUrl(context, url) },
-        onOpenReleases = { url -> openExternalUrl(context, url) }
-      )
-    }
-
-    // Reading History Section
-    item {
-      Spacer(modifier = Modifier.height(14.dp))
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Default.History, contentDescription = null, tint = CookieGold, modifier = Modifier.size(18.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = "Reading History Log (${history.size})",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground
+          Spacer(modifier = Modifier.height(10.dp))
+          HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = 18.dp)
           )
         }
-
-        if (history.isNotEmpty()) {
-          TextButton(
-            onClick = { showClearHistoryDialog = true },
-            modifier = Modifier.testTag("clear_history_text_button")
-          ) {
-            Text(
-              text = "Clear All",
-              color = CoralRose,
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Bold
-            )
-          }
-        }
       }
-    }
 
-    if (history.isEmpty()) {
-      item {
-        Box(
+      // Reader & Display preferences (flat inline rows)
+      item(key = "preferences_section") {
+        Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(24.dp),
-          contentAlignment = Alignment.Center
+            .padding(top = 18.dp)
         ) {
           Text(
-            text = "No history recorded yet.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            text = "Reading & display",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
+          )
+
+          PreferenceSwitchRow(
+            title = "Offline reading mode",
+            subtitle = "Show downloaded titles only in Library",
+            checked = isOfflineOnly,
+            onCheckedChange = { viewModel.toggleOfflineMode() },
+            tag = "storage_offline_toggle"
+          )
+
+          PreferenceSwitchRow(
+            title = "Pure black (AMOLED)",
+            subtitle = "Deep black background instead of warm charcoal",
+            checked = amoledMode,
+            onCheckedChange = { viewModel.toggleAmoledMode() },
+            tag = "amoled_toggle"
+          )
+
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 18.dp, vertical = 10.dp)
+          ) {
+            Text(
+              text = "Default direction",
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              ReaderModeOption(
+                label = "Webtoon",
+                isSelected = readerMode == ReaderMode.WEBTOON,
+                onClick = { viewModel.setReaderMode(ReaderMode.WEBTOON) },
+                modifier = Modifier.weight(1f)
+              )
+              ReaderModeOption(
+                label = "Manga (RTL)",
+                isSelected = readerMode == ReaderMode.MANGA_RTL,
+                onClick = { viewModel.setReaderMode(ReaderMode.MANGA_RTL) },
+                modifier = Modifier.weight(1f)
+              )
+              ReaderModeOption(
+                label = "Comic (LTR)",
+                isSelected = readerMode == ReaderMode.COMIC_LTR,
+                onClick = { viewModel.setReaderMode(ReaderMode.COMIC_LTR) },
+                modifier = Modifier.weight(1f)
+              )
+            }
+          }
+
+          // Compact inline App Update row
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 56.dp)
+              .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+              .testTag("app_updates_card"),
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = "App updates",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onBackground
+              )
+              Text(
+                text = when (val st = appUpdateState) {
+                  is AppUpdateState.Checking -> "Checking releases…"
+                  is AppUpdateState.UpdateAvailable -> "Update ${st.release.tagName} available"
+                  is AppUpdateState.UpToDate -> "v${BuildConfig.VERSION_NAME} · Up to date"
+                  is AppUpdateState.NoReleasesYet -> "v${BuildConfig.VERSION_NAME} · No releases yet"
+                  is AppUpdateState.Error -> "Could not check right now"
+                  AppUpdateState.Idle -> "Installed v${BuildConfig.VERSION_NAME}"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = when (appUpdateState) {
+                  is AppUpdateState.UpdateAvailable -> MaterialTheme.colorScheme.primary
+                  is AppUpdateState.UpToDate -> EmeraldGreen
+                  else -> TextMutedDark
+                }
+              )
+            }
+            when (val st = appUpdateState) {
+              is AppUpdateState.Checking -> {
+                CircularProgressIndicator(
+                  modifier = Modifier
+                    .padding(end = 12.dp)
+                    .size(16.dp),
+                  strokeWidth = 1.75.dp,
+                  color = MaterialTheme.colorScheme.primary
+                )
+              }
+              is AppUpdateState.UpdateAvailable -> {
+                TextButton(
+                  onClick = {
+                    val url = st.release.apkDownloadUrl ?: st.release.htmlUrl
+                    openExternalUrl(context, url)
+                  }
+                ) {
+                  Text(
+                    text = "Download",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                  )
+                }
+              }
+              else -> {
+                TextButton(
+                  onClick = { viewModel.checkForAppUpdates(manual = true) },
+                  modifier = Modifier.testTag("check_updates_button")
+                ) {
+                  Text(
+                    text = "Check",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                  )
+                }
+              }
+            }
+          }
+
+          Spacer(modifier = Modifier.height(8.dp))
+          HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = 18.dp)
           )
         }
       }
-    } else {
-      items(history) { entry ->
-        HistoryEntryItem(
-          entry = entry,
-          onClick = {
-            if (onResumeHistory != null) {
-              onResumeHistory(entry.mangaId, entry.chapterId, entry.page)
-            } else {
-              onOpenDetails(entry.mangaId)
+
+      // Reading History section
+      item(key = "history_header") {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 8.dp, top = 18.dp, bottom = 4.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              text = "History",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "${history.size}",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextMutedDark
+            )
+          }
+          if (history.isNotEmpty()) {
+            TextButton(
+              onClick = { showClearHistoryDialog = true },
+              modifier = Modifier.testTag("clear_history_text_button")
+            ) {
+              Text(
+                text = "Clear all",
+                style = MaterialTheme.typography.labelMedium,
+                color = CoralRose
+              )
             }
-          },
-          onDelete = { viewModel.deleteHistoryEntry(entry.id) }
-        )
+          }
+        }
+      }
+
+      if (history.isEmpty()) {
+        item(key = "history_empty") {
+          Text(
+            text = "No reading history yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMutedDark,
+            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+          )
+        }
+      } else {
+        itemsIndexed(
+          items = history,
+          key = { _, entry -> entry.id }
+        ) { index, entry ->
+          HistoryEntryRow(
+            entry = entry,
+            onClick = {
+              if (onResumeHistory != null) {
+                onResumeHistory(entry.mangaId, entry.chapterId, entry.page)
+              } else {
+                onOpenDetails(entry.mangaId)
+              }
+            },
+            onDelete = { viewModel.deleteHistoryEntry(entry.id) }
+          )
+          if (index < history.lastIndex) {
+            HorizontalDivider(
+              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+              thickness = 0.5.dp,
+              modifier = Modifier.padding(horizontal = 18.dp)
+            )
+          }
+        }
       }
     }
   }
 
-  // Clear Downloads Confirmation
   if (showClearDownloadsDialog) {
     AlertDialog(
       onDismissRequest = { showClearDownloadsDialog = false },
-      title = { Text("Clear All Offline Downloads?") },
-      text = { Text("This will delete all cached offline chapters and free up $totalStorageMB MB of local storage.") },
+      containerColor = MaterialTheme.colorScheme.surface,
+      title = { Text("Clear offline downloads?", style = MaterialTheme.typography.titleMedium) },
+      text = {
+        Text(
+          text = "This removes all saved offline chapters ($totalStorageMB MB).",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      },
       confirmButton = {
         Button(
           onClick = {
             viewModel.clearAllDownloads()
             showClearDownloadsDialog = false
           },
-          colors = ButtonDefaults.buttonColors(containerColor = CoralRose)
+          colors = ButtonDefaults.buttonColors(
+            containerColor = CoralRose.copy(alpha = 0.2f),
+            contentColor = CoralRose
+          )
         ) {
-          Text("Delete All", color = Color.White)
+          Text("Delete all")
         }
       },
       dismissButton = {
         TextButton(onClick = { showClearDownloadsDialog = false }) {
-          Text("Cancel")
+          Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
       }
     )
   }
 
-  // Clear History Confirmation
   if (showClearHistoryDialog) {
     AlertDialog(
       onDismissRequest = { showClearHistoryDialog = false },
-      title = { Text("Clear Reading History?") },
-      text = { Text("Your reading history entries will be erased. Your saved library titles and chapters will remain intact.") },
+      containerColor = MaterialTheme.colorScheme.surface,
+      title = { Text("Clear reading history?", style = MaterialTheme.typography.titleMedium) },
+      text = {
+        Text(
+          text = "Your history entries will be cleared. Saved library titles stay intact.",
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+      },
       confirmButton = {
         Button(
           onClick = {
             viewModel.clearHistory()
             showClearHistoryDialog = false
           },
-          colors = ButtonDefaults.buttonColors(containerColor = CoralRose)
+          colors = ButtonDefaults.buttonColors(
+            containerColor = CoralRose.copy(alpha = 0.2f),
+            contentColor = CoralRose
+          )
         ) {
-          Text("Clear", color = Color.White)
+          Text("Clear")
         }
       },
       dismissButton = {
         TextButton(onClick = { showClearHistoryDialog = false }) {
-          Text("Cancel")
+          Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
       }
+    )
+  }
+}
+
+@Composable
+private fun PreferenceSwitchRow(
+  title: String,
+  subtitle: String,
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  tag: String
+) {
+  Row(
+    modifier = Modifier
+      .fillMaxWidth()
+      .heightIn(min = 58.dp)
+      .padding(horizontal = 18.dp, vertical = 6.dp),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically
+  ) {
+    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onBackground
+      )
+      Text(
+        text = subtitle,
+        style = MaterialTheme.typography.bodySmall,
+        color = TextMutedDark
+      )
+    }
+    Switch(
+      checked = checked,
+      onCheckedChange = onCheckedChange,
+      colors = SwitchDefaults.colors(
+        checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
+        checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+        uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+        uncheckedBorderColor = Color.Transparent
+      ),
+      modifier = Modifier.testTag(tag)
     )
   }
 }
@@ -454,72 +536,81 @@ private fun ReaderModeOption(
   onClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
+  val shape = RoundedCornerShape(10.dp)
   Box(
     modifier = modifier
-      .clip(RoundedCornerShape(10.dp))
-      .background(if (isSelected) CookieGold else CookieSurfaceVariantDark)
-      .clickable { onClick() }
-      .padding(vertical = 8.dp),
+      .minimumInteractiveComponentSize()
+      .clip(shape)
+      .background(
+        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        else Color.Transparent
+      )
+      .border(
+        0.75.dp,
+        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.42f)
+        else MaterialTheme.colorScheme.outlineVariant,
+        shape
+      )
+      .clickable(onClick = onClick)
+      .padding(vertical = 10.dp),
     contentAlignment = Alignment.Center
   ) {
     Text(
       text = label,
-      color = if (isSelected) Color.Black else MaterialTheme.colorScheme.onSurfaceVariant,
-      fontSize = 12.sp,
-      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+      style = MaterialTheme.typography.labelMedium,
+      color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+      fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+      maxLines = 1
     )
   }
 }
 
 @Composable
-private fun HistoryEntryItem(
+private fun HistoryEntryRow(
   entry: HistoryEntity,
   onClick: () -> Unit,
   onDelete: () -> Unit
 ) {
-  val sdf = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
-  val timeStr = sdf.format(Date(entry.readTimestamp))
+  val timeStr = remember(entry.readTimestamp) {
+    SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(entry.readTimestamp))
+  }
 
-  Card(
+  Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(horizontal = 16.dp, vertical = 4.dp)
-      .clip(RoundedCornerShape(10.dp))
-      .clickable { onClick() },
-    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+      .clickable(onClick = onClick)
+      .padding(start = 18.dp, end = 8.dp, top = 10.dp, bottom = 10.dp),
+    verticalAlignment = Alignment.CenterVertically
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Column(modifier = Modifier.weight(1f)) {
-        Text(
-          text = entry.mangaTitle,
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurface
-        )
-        Text(
-          text = "Ch. ${entry.chapterNumber.toInt()} • Page ${entry.page} • $timeStr",
-          style = MaterialTheme.typography.bodySmall,
-          color = CookieGold
-        )
-      }
+    Column(modifier = Modifier.weight(1f)) {
+      Text(
+        text = entry.mangaTitle,
+        style = MaterialTheme.typography.bodyMedium,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onBackground,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+      Spacer(modifier = Modifier.height(2.dp))
+      Text(
+        text = "Ch. ${entry.chapterNumber.toInt()} · p.${entry.page} · $timeStr",
+        style = MaterialTheme.typography.labelSmall,
+        color = TextMutedDark,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+      )
+    }
 
-      IconButton(
-        onClick = onDelete,
-        modifier = Modifier.testTag("delete_history_${entry.id}")
-      ) {
-        Icon(
-          imageVector = Icons.Default.DeleteOutline,
-          contentDescription = "Delete history entry",
-          tint = CoralRose,
-          modifier = Modifier.size(18.dp)
-        )
-      }
+    IconButton(
+      onClick = onDelete,
+      modifier = Modifier.testTag("delete_history_${entry.id}")
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.DeleteOutline,
+        contentDescription = "Delete history entry",
+        tint = TextMutedDark,
+        modifier = Modifier.size(18.dp)
+      )
     }
   }
 }

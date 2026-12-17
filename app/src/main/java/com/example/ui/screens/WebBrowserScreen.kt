@@ -36,22 +36,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BookmarkAdd
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MenuBook
-import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.outlined.BookmarkAdd
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.NorthEast
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -59,6 +57,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +83,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.AdBlockerEngine
+import com.example.data.remote.HeadlessWebScraper
 import com.example.data.remote.KuroHttpClient
 import com.example.ui.MangaViewModel
 import com.example.ui.theme.CookieGold
@@ -153,6 +153,7 @@ private val freeComicSites = listOf(
 @Composable
 fun WebBrowserScreen(
   viewModel: MangaViewModel,
+  onOpenDrawer: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val targetUrl by viewModel.browserTargetUrl.collectAsStateWithLifecycle()
@@ -168,14 +169,16 @@ fun WebBrowserScreen(
   var canGoForward by remember { mutableStateOf(false) }
   var webViewRef by remember { mutableStateOf<WebView?>(null) }
   var showShieldDialog by remember { mutableStateOf(false) }
+  var crashNotice by remember { mutableStateOf<String?>(null) }
 
   val focusManager = LocalFocusManager.current
 
   LaunchedEffect(targetUrl) {
     if (!targetUrl.isNullOrBlank() && targetUrl != activeUrl) {
+      crashNotice = null
       activeUrl = targetUrl
       addressBarText = targetUrl!!
-      webViewRef?.loadUrl(targetUrl!!)
+      webViewRef?.takeIf { !HeadlessWebScraper.isWebViewDestroyed(it) }?.loadUrl(targetUrl!!)
     }
   }
 
@@ -187,10 +190,11 @@ fun WebBrowserScreen(
       trimmed.contains(".") && !trimmed.contains(" ") -> "https://$trimmed"
       else -> "https://duckduckgo.com/?q=${URLEncoder.encode("$trimmed manga manhwa read free", "UTF-8")}"
     }
+    crashNotice = null
     activeUrl = resolved
     addressBarText = resolved
     viewModel.setBrowserTargetUrl(resolved)
-    webViewRef?.loadUrl(resolved)
+    webViewRef?.takeIf { !HeadlessWebScraper.isWebViewDestroyed(it) }?.loadUrl(resolved)
     focusManager.clearFocus()
   }
 
@@ -212,42 +216,27 @@ fun WebBrowserScreen(
       .testTag("web_browser_screen")
   ) {
     Column(modifier = Modifier.fillMaxSize()) {
-      // Top Address & Ad-Shield Bar
+      // Calm top address bar (Scaffold innerPadding already applies status bar inset)
       Column(
         modifier = Modifier
           .fillMaxWidth()
-          .background(CookieSurfaceDark)
-          .statusBarsPadding()
-          .padding(horizontal = 12.dp, vertical = 8.dp)
+          .background(MaterialTheme.colorScheme.background)
       ) {
         Row(
-          modifier = Modifier.fillMaxWidth(),
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp)
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 6.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+          verticalAlignment = Alignment.CenterVertically
         ) {
-          // Ad-Block Shield Pill
-          Row(
-            modifier = Modifier
-              .clip(RoundedCornerShape(10.dp))
-              .background(EmeraldGreen.copy(alpha = 0.18f))
-              .border(1.dp, EmeraldGreen.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
-              .clickable { showShieldDialog = true }
-              .padding(horizontal = 8.dp, vertical = 8.dp)
-              .testTag("browser_ad_shield_button"),
-            verticalAlignment = Alignment.CenterVertically
+          IconButton(
+            onClick = onOpenDrawer,
+            modifier = Modifier.testTag("open_side_drawer_button")
           ) {
             Icon(
-              imageVector = Icons.Default.Shield,
-              contentDescription = "Ads Blocked",
-              tint = EmeraldGreen,
-              modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-              text = "$adsBlockedCount",
-              color = EmeraldGreen,
-              fontSize = 11.sp,
-              fontWeight = FontWeight.Black
+              imageVector = Icons.Rounded.Menu,
+              contentDescription = "Open menu",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(22.dp)
             )
           }
 
@@ -255,39 +244,39 @@ fun WebBrowserScreen(
           Row(
             modifier = Modifier
               .weight(1f)
-              .clip(RoundedCornerShape(12.dp))
-              .background(CookieSurfaceVariantDark)
-              .border(1.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(12.dp))
-              .padding(horizontal = 10.dp, vertical = 8.dp),
+              .clip(RoundedCornerShape(14.dp))
+              .background(MaterialTheme.colorScheme.surface)
+              .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+              .padding(start = 12.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
             Icon(
-              imageVector = if (activeUrl?.startsWith("https") == true) Icons.Default.Lock else Icons.Default.Search,
+              imageVector = if (activeUrl?.startsWith("https") == true) Icons.Outlined.Lock else Icons.Outlined.Search,
               contentDescription = null,
-              tint = if (activeUrl?.startsWith("https") == true) EmeraldGreen else CookieGold,
-              modifier = Modifier.size(15.dp)
+              tint = if (activeUrl?.startsWith("https") == true) EmeraldGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(16.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(8.dp))
             BasicTextField(
               value = addressBarText,
               onValueChange = { addressBarText = it },
               singleLine = true,
-              textStyle = TextStyle(
-                color = Color.White,
-                fontSize = 13.sp
+              textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface
               ),
-              cursorBrush = SolidColor(CookieGold),
+              cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
               keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
               keyboardActions = KeyboardActions(onGo = { navigateInput(addressBarText) }),
               modifier = Modifier
                 .weight(1f)
+                .padding(vertical = 12.dp)
                 .testTag("browser_url_input"),
               decorationBox = { innerTextField ->
                 if (addressBarText.isEmpty()) {
                   Text(
-                    text = "Search manga or enter site URL...",
-                    color = Color.White.copy(alpha = 0.45f),
-                    fontSize = 13.sp,
+                    text = "Search or enter URL…",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                   )
@@ -296,52 +285,54 @@ fun WebBrowserScreen(
               }
             )
             if (addressBarText.isNotEmpty()) {
-              Icon(
-                imageVector = Icons.Default.Close,
-                contentDescription = "Clear URL",
-                tint = Color.White.copy(alpha = 0.6f),
-                modifier = Modifier
-                  .size(16.dp)
-                  .clickable {
-                    addressBarText = ""
-                  }
-              )
+              IconButton(
+                onClick = { addressBarText = "" }
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Close,
+                  contentDescription = "Clear URL",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(17.dp)
+                )
+              }
             }
           }
 
-          // Go / Reload icon
-          IconButton(
-            onClick = {
-              if (addressBarText.isNotBlank() && addressBarText != activeUrl) {
-                navigateInput(addressBarText)
-              } else {
-                webViewRef?.reload()
-              }
-            },
-            modifier = Modifier
-              .size(36.dp)
-              .clip(CircleShape)
-              .background(CookieGold)
-          ) {
-            Icon(
-              imageVector = if (addressBarText != activeUrl && addressBarText.isNotBlank()) Icons.AutoMirrored.Filled.ArrowForward else Icons.Default.Refresh,
-              contentDescription = "Go",
-              tint = Color.Black,
-              modifier = Modifier.size(18.dp)
-            )
+          // Shield info or Go button
+          if (addressBarText.isNotBlank() && addressBarText != activeUrl) {
+            IconButton(
+              onClick = { navigateInput(addressBarText) }
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                contentDescription = "Go",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+              )
+            }
+          } else {
+            IconButton(
+              onClick = { showShieldDialog = true },
+              modifier = Modifier.testTag("browser_ad_shield_button")
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Shield,
+                contentDescription = "Ad blocker status",
+                tint = EmeraldGreen,
+                modifier = Modifier.size(20.dp)
+              )
+            }
           }
         }
 
         if (isLoadingPage && pageProgress in 1..99) {
-          Spacer(modifier = Modifier.height(6.dp))
           LinearProgressIndicator(
             progress = { pageProgress / 100f },
             modifier = Modifier
               .fillMaxWidth()
-              .height(2.5.dp)
-              .clip(RoundedCornerShape(2.dp)),
-            color = CookieGold,
-            trackColor = CookieSurfaceHighlight
+              .height(1.5.dp),
+            color = MaterialTheme.colorScheme.primary,
+            trackColor = Color.Transparent
           )
         }
       }
@@ -355,18 +346,12 @@ fun WebBrowserScreen(
             onSearchTerm = { term -> navigateInput(term) }
           )
         } else {
+          var isWebViewDestroyed by remember { mutableStateOf(false) }
           DisposableEffect(Unit) {
             onDispose {
-              try {
-                webViewRef?.apply {
-                  stopLoading()
-                  webViewClient = WebViewClient()
-                  webChromeClient = null
-                  (parent as? android.view.ViewGroup)?.removeView(this)
-                  onPause()
-                  destroy()
-                }
-              } catch (_: Throwable) {
+              if (!isWebViewDestroyed) {
+                isWebViewDestroyed = true
+                HeadlessWebScraper.safeDestroyWebView(webViewRef)
               }
               webViewRef = null
             }
@@ -383,7 +368,9 @@ fun WebBrowserScreen(
                 settings.apply {
                   javaScriptEnabled = true
                   domStorageEnabled = true
-                  databaseEnabled = true
+                  databaseEnabled = false
+                  allowFileAccess = false
+                  allowContentAccess = false
                   loadWithOverviewMode = true
                   useWideViewPort = true
                   builtInZoomControls = true
@@ -468,14 +455,16 @@ fun WebBrowserScreen(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                   ): Boolean {
-                    try {
-                      view?.destroy()
-                    } catch (_: Throwable) {
-                    }
+                    isWebViewDestroyed = true
+                    HeadlessWebScraper.safeDestroyWebView(view)
                     webViewRef = null
                     isLoadingPage = false
+                    canGoBack = false
+                    canGoForward = false
                     activeUrl = null
                     addressBarText = ""
+                    viewModel.setBrowserTargetUrl(null)
+                    crashNotice = "The web page stopped unexpectedly. Tap a site to reload it."
                     return true
                   }
                 }
@@ -485,13 +474,16 @@ fun WebBrowserScreen(
               }
             },
             update = { view ->
-              webViewRef = view
+              if (!isWebViewDestroyed && !HeadlessWebScraper.isWebViewDestroyed(view)) {
+                webViewRef = view
+              }
             }
           )
         }
 
         // Toast / Feedback overlay
-        if (!toastMessage.isNullOrBlank()) {
+        val bannerMessage = toastMessage?.takeIf { it.isNotBlank() } ?: crashNotice
+        if (bannerMessage != null) {
           Snackbar(
             modifier = Modifier
               .align(Alignment.TopCenter)
@@ -499,24 +491,29 @@ fun WebBrowserScreen(
             containerColor = CookieSurfaceVariantDark,
             contentColor = Color.White,
             action = {
-              TextButton(onClick = { viewModel.clearBrowserToast() }) {
+              TextButton(
+                onClick = {
+                  viewModel.clearBrowserToast()
+                  crashNotice = null
+                }
+              ) {
                 Text("OK", color = CookieGold)
               }
             }
           ) {
-            Text(toastMessage!!, fontSize = 12.sp)
+            Text(bannerMessage, fontSize = 12.sp)
           }
         }
       }
 
-      // Bottom Browser Action Bar (Back, Forward, Home, Save Series, Read Clean in KuroReader)
+      // Slim browser action bar with full 48dp touch targets
       if (activeUrl != null) {
+        HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant)
         Row(
           modifier = Modifier
             .fillMaxWidth()
-            .background(CookieSurfaceDark)
-            .border(1.dp, Color.White.copy(alpha = 0.08f))
-            .padding(horizontal = 8.dp, vertical = 6.dp),
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(horizontal = 4.dp, vertical = 2.dp),
           horizontalArrangement = Arrangement.SpaceBetween,
           verticalAlignment = Alignment.CenterVertically
         ) {
@@ -531,25 +528,26 @@ fun WebBrowserScreen(
                   addressBarText = ""
                   viewModel.setBrowserTargetUrl(null)
                 }
-              },
-              modifier = Modifier.size(38.dp)
+              }
             ) {
               Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(20.dp)
               )
             }
 
             IconButton(
               onClick = { webViewRef?.goForward() },
-              enabled = canGoForward,
-              modifier = Modifier.size(38.dp)
+              enabled = canGoForward
             ) {
               Icon(
                 imageVector = Icons.AutoMirrored.Filled.ArrowForward,
                 contentDescription = "Forward",
-                tint = if (canGoForward) Color.White else Color.White.copy(alpha = 0.3f)
+                tint = if (canGoForward) MaterialTheme.colorScheme.onSurface
+                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                modifier = Modifier.size(20.dp)
               )
             }
 
@@ -558,13 +556,24 @@ fun WebBrowserScreen(
                 activeUrl = null
                 addressBarText = ""
                 viewModel.setBrowserTargetUrl(null)
-              },
-              modifier = Modifier.size(38.dp)
+              }
             ) {
               Icon(
-                imageVector = Icons.Default.Home,
-                contentDescription = "Browser Home",
-                tint = CookieGold
+                imageVector = Icons.Outlined.Home,
+                contentDescription = "Browser home",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
+              )
+            }
+
+            IconButton(
+              onClick = { webViewRef?.reload() }
+            ) {
+              Icon(
+                imageVector = Icons.Outlined.Refresh,
+                contentDescription = "Reload page",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(19.dp)
               )
             }
 
@@ -572,23 +581,21 @@ fun WebBrowserScreen(
               onClick = {
                 val url = activeUrl ?: return@IconButton
                 viewModel.bookmarkWebPage(currentPageTitle, url, null)
-              },
-              modifier = Modifier.size(38.dp)
+              }
             ) {
               Icon(
-                imageVector = Icons.Default.BookmarkAdd,
-                contentDescription = "Save Series to Library",
-                tint = EmeraldGreen
+                imageVector = Icons.Outlined.BookmarkAdd,
+                contentDescription = "Save series to library",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp)
               )
             }
           }
 
-          // Primary "Extract & Read Clean" Pill
           Button(
             onClick = {
               webViewRef?.evaluateJavascript(AdBlockerEngine.EXTRACT_CHAPTER_IMAGES_JS) { rawJson ->
                 try {
-                  // evaluateJavascript returns a JSON-encoded string literal
                   val unquoted = if (rawJson.startsWith("\"") && rawJson.endsWith("\"")) {
                     org.json.JSONTokener(rawJson).nextValue().toString()
                   } else rawJson
@@ -610,16 +617,18 @@ fun WebBrowserScreen(
               }
             },
             colors = ButtonDefaults.buttonColors(
-              containerColor = CookieGold,
-              contentColor = Color.Black
+              containerColor = MaterialTheme.colorScheme.primaryContainer,
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer
             ),
-            shape = RoundedCornerShape(18.dp),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("browser_read_clean_button")
+            shape = RoundedCornerShape(12.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier
+              .padding(end = 6.dp)
+              .testTag("browser_read_clean_button")
           ) {
-            Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
+            Icon(Icons.AutoMirrored.Outlined.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(5.dp))
-            Text("Read Clean", fontSize = 12.sp, fontWeight = FontWeight.Black)
+            Text("Read", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
           }
         }
       }
@@ -629,11 +638,12 @@ fun WebBrowserScreen(
   if (showShieldDialog) {
     AlertDialog(
       onDismissRequest = { showShieldDialog = false },
+      containerColor = MaterialTheme.colorScheme.surface,
       title = {
         Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(Icons.Default.Shield, contentDescription = null, tint = EmeraldGreen)
+          Icon(Icons.Outlined.Shield, contentDescription = null, tint = EmeraldGreen, modifier = Modifier.size(20.dp))
           Spacer(modifier = Modifier.width(8.dp))
-          Text("Ad & Popup Blocker Active")
+          Text("Ad & popup blocker", style = MaterialTheme.typography.titleMedium)
         }
       },
       text = {
@@ -669,75 +679,30 @@ private fun BrowserSpeedDialHome(
     modifier = Modifier
       .fillMaxSize()
       .padding(horizontal = 16.dp),
-    contentPadding = PaddingValues(top = 14.dp, bottom = 90.dp),
-    verticalArrangement = Arrangement.spacedBy(12.dp)
+    contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp),
+    verticalArrangement = Arrangement.spacedBy(10.dp)
   ) {
-    // Hero Ad-Free Browser Banner
     item {
-      Box(
+      Row(
         modifier = Modifier
           .fillMaxWidth()
-          .clip(RoundedCornerShape(16.dp))
-          .background(
-            Brush.linearGradient(
-              listOf(
-                NeonViolet.copy(alpha = 0.28f),
-                CookieSurfaceVariantDark,
-                EmeraldGreen.copy(alpha = 0.22f)
-              )
-            )
-          )
-          .border(1.dp, CookieGold.copy(alpha = 0.4f), RoundedCornerShape(16.dp))
-          .padding(16.dp)
+          .padding(bottom = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
       ) {
-        Column {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Default.Public, contentDescription = null, tint = CookieGold, modifier = Modifier.size(22.dp))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-              text = "KuroManga Web Portal",
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = Color.White
-            )
-          }
-          Spacer(modifier = Modifier.height(6.dp))
-          Text(
-            text = "Browse free comic websites like AsuraComic & MangaMelon without popup ads. Open any chapter and tap 'Read Clean' to stream into KuroReader!",
-            style = MaterialTheme.typography.bodySmall,
-            color = Color.White.copy(alpha = 0.85f),
-            lineHeight = 18.sp
-          )
-          Spacer(modifier = Modifier.height(10.dp))
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-              modifier = Modifier
-                .clip(RoundedCornerShape(6.dp))
-                .background(EmeraldGreen.copy(alpha = 0.2f))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
-            ) {
-              Text(
-                text = "🛡️ Ad & Popup Shield Active ($adsBlocked blocked)",
-                color = EmeraldGreen,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-              )
-            }
-          }
-        }
+        Text(
+          text = "Sites",
+          style = MaterialTheme.typography.titleMedium,
+          color = MaterialTheme.colorScheme.onBackground
+        )
+        Text(
+          text = if (adsBlocked > 0) "$adsBlocked ads blocked" else "Ad shield on",
+          style = MaterialTheme.typography.labelSmall,
+          color = EmeraldGreen
+        )
       }
     }
 
-    item {
-      Text(
-        text = "Free Comic Websites (Tap to Browse)",
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
-        color = Color.White
-      )
-    }
-
-    // 2-column grid of speed dial sites
     val rows = freeComicSites.chunked(2)
     items(rows.size) { rowIndex ->
       val pair = rows[rowIndex]
@@ -758,42 +723,56 @@ private fun BrowserSpeedDialHome(
       }
     }
 
-    // Quick Search Shortcuts
     item {
-      Spacer(modifier = Modifier.height(4.dp))
+      Spacer(modifier = Modifier.height(12.dp))
       Text(
-        text = "Quick Web Searches",
-        style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
-        color = Color.White
+        text = "Quick searches",
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
+        modifier = Modifier.padding(bottom = 6.dp)
       )
-      Spacer(modifier = Modifier.height(8.dp))
       val searches = listOf(
         "Solo Leveling Ragnarok AsuraComic",
         "Nano Machine MangaMelon",
         "Omniscient Reader's Viewpoint",
         "Martial Peak Donghua Manhua"
       )
-      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (s in searches) {
+      Column {
+        searches.forEachIndexed { idx, s ->
           Row(
             modifier = Modifier
               .fillMaxWidth()
-              .clip(RoundedCornerShape(10.dp))
-              .background(CookieSurfaceDark)
               .clickable { onSearchTerm(s) }
-              .padding(horizontal = 12.dp, vertical = 10.dp),
+              .padding(vertical = 12.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
           ) {
-            Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = CookieGold, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(8.dp))
+            Icon(
+              imageVector = Icons.Outlined.Search,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
             Text(
               text = s,
-              color = Color.White.copy(alpha = 0.9f),
-              fontSize = 13.sp,
-              modifier = Modifier.weight(1f)
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.onBackground,
+              modifier = Modifier.weight(1f),
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
-            Icon(Icons.Default.Language, contentDescription = null, tint = Color.White.copy(alpha = 0.4f), modifier = Modifier.size(16.dp))
+            Icon(
+              imageVector = Icons.Outlined.NorthEast,
+              contentDescription = null,
+              tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+              modifier = Modifier.size(15.dp)
+            )
+          }
+          if (idx < searches.lastIndex) {
+            HorizontalDivider(
+              color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+              thickness = 0.5.dp
+            )
           }
         }
       }
@@ -807,64 +786,43 @@ private fun SiteShortcutCard(
   onClick: () -> Unit,
   modifier: Modifier = Modifier
 ) {
-  Card(
+  val shape = RoundedCornerShape(12.dp)
+  Column(
     modifier = modifier
-      .clip(RoundedCornerShape(14.dp))
-      .clickable { onClick() }
-      .testTag("site_shortcut_${site.badge.lowercase()}"),
-    colors = CardDefaults.cardColors(containerColor = CookieSurfaceDark)
+      .clip(shape)
+      .background(MaterialTheme.colorScheme.surface)
+      .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+      .clickable(onClick = onClick)
+      .padding(horizontal = 14.dp, vertical = 13.dp)
+      .testTag("site_shortcut_${site.badge.lowercase()}")
   ) {
-    Column(
-      modifier = Modifier
-        .fillMaxWidth()
-        .border(1.dp, site.accentColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-        .padding(12.dp)
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(6.dp))
-            .background(site.accentColor.copy(alpha = 0.22f))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-          Text(
-            text = site.badge,
-            color = site.accentColor,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Black
-          )
-        }
-        Icon(
-          imageVector = Icons.Default.Public,
-          contentDescription = null,
-          tint = Color.White.copy(alpha = 0.5f),
-          modifier = Modifier.size(16.dp)
-        )
-      }
-
-      Spacer(modifier = Modifier.height(8.dp))
-
       Text(
         text = site.name,
         style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.Bold,
-        color = Color.White,
+        color = MaterialTheme.colorScheme.onSurface,
         maxLines = 1,
-        overflow = TextOverflow.Ellipsis
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f)
       )
-      Spacer(modifier = Modifier.height(2.dp))
-      Text(
-        text = site.subtitle,
-        style = MaterialTheme.typography.bodySmall,
-        color = Color.White.copy(alpha = 0.65f),
-        fontSize = 11.sp,
-        maxLines = 2,
-        overflow = TextOverflow.Ellipsis
+      Icon(
+        imageVector = Icons.Outlined.NorthEast,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+        modifier = Modifier.size(14.dp)
       )
     }
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(
+      text = site.subtitle,
+      style = MaterialTheme.typography.labelSmall,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis
+    )
   }
 }

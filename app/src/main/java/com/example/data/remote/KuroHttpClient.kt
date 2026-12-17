@@ -47,20 +47,27 @@ object KuroHttpClient {
       .ifBlank { FALLBACK_USER_AGENT }
   }
 
+  private val webViewInitLock = Any()
+
   /**
    * Resolves and caches the real system Chromium WebView User-Agent once per process so all
    * WebViews (Browser tab, background scraper, verify popup) and OkHttp share the exact same UA.
    */
   fun resolveBrowserUserAgent(context: Context?): String {
     if (uaInitialized || context == null) return resolvedBrowserUserAgent
-    return try {
-      val raw = WebSettings.getDefaultUserAgent(context.applicationContext)
-      val normalized = normalizeBrowserUserAgent(raw)
-      resolvedBrowserUserAgent = normalized
-      uaInitialized = true
-      normalized
-    } catch (_: Throwable) {
-      resolvedBrowserUserAgent
+    return synchronized(webViewInitLock) {
+      if (uaInitialized) return@synchronized resolvedBrowserUserAgent
+      try {
+        val appCtx = context.applicationContext
+        val raw = WebSettings.getDefaultUserAgent(appCtx)
+        val normalized = normalizeBrowserUserAgent(raw)
+        resolvedBrowserUserAgent = normalized
+        uaInitialized = true
+        runCatching { CookieManager.getInstance() }
+        normalized
+      } catch (_: Throwable) {
+        resolvedBrowserUserAgent
+      }
     }
   }
 

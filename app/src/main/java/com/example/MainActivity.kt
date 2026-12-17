@@ -48,6 +48,11 @@ class MainActivity : ComponentActivity() {
     HeadlessWebScraper.attachHostActivity(this)
   }
 
+  override fun onStop() {
+    super.onStop()
+    HeadlessWebScraper.onHostStopped(this)
+  }
+
   override fun onDestroy() {
     HeadlessWebScraper.detachHostActivity(this)
     super.onDestroy()

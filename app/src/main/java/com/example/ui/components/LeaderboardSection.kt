@@ -1,7 +1,13 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,20 +18,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.EmojiEvents
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material.icons.outlined.EmojiEvents
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,22 +43,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.data.local.MangaEntity
 import com.example.data.model.LeaderboardPeriod
-import com.example.ui.theme.CookieGold
-import com.example.ui.theme.CookieSurfaceHighlight
-import com.example.ui.theme.CookieSurfaceVariantDark
-import com.example.ui.theme.ElectricCyan
-import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.TextMutedDark
+import java.util.Locale
 
 @Composable
 fun LeaderboardSection(
@@ -65,194 +62,201 @@ fun LeaderboardSection(
   onSelectPeriod: (LeaderboardPeriod) -> Unit,
   onRefresh: () -> Unit,
   onOpenManga: (String) -> Unit,
-  modifier: Modifier = Modifier
+  modifier: Modifier = Modifier,
+  initiallyExpanded: Boolean = false
 ) {
+  var expanded by remember { mutableStateOf(initiallyExpanded) }
   var showFullTopTen by remember { mutableStateOf(false) }
+  val chevronRotation by animateFloatAsState(
+    targetValue = if (expanded) 180f else 0f,
+    animationSpec = tween(200),
+    label = "leaderboard_chevron"
+  )
 
-  Card(
+  Column(
     modifier = modifier
       .fillMaxWidth()
-      .padding(horizontal = 16.dp, vertical = 8.dp)
-      .border(
-        width = 1.dp,
-        color = CookieGold.copy(alpha = 0.28f),
-        shape = RoundedCornerShape(16.dp)
-      )
-      .testTag("leaderboard_section"),
-    shape = RoundedCornerShape(16.dp),
-    colors = CardDefaults.cardColors(containerColor = CookieSurfaceVariantDark)
+      .testTag("leaderboard_section")
   ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-      // Header bar with subtle gold-violet gradient accent
-      Row(
+    // Slim collapsible dropdown header row (no heavy card or gradient)
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .heightIn(min = 48.dp)
+        .clickable { expanded = !expanded }
+        .padding(horizontal = 16.dp, vertical = 10.dp)
+        .testTag("leaderboard_toggle_header"),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Icon(
+        imageVector = Icons.Outlined.EmojiEvents,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.size(18.dp)
+      )
+      Spacer(modifier = Modifier.width(10.dp))
+      Text(
+        text = "Top Ranked",
+        style = MaterialTheme.typography.titleSmall,
+        color = MaterialTheme.colorScheme.onBackground
+      )
+      Spacer(modifier = Modifier.width(8.dp))
+      Text(
+        text = period.label,
+        style = MaterialTheme.typography.labelSmall,
+        color = TextMutedDark,
+        modifier = Modifier.weight(1f)
+      )
+      if (isLoading && !expanded) {
+        CircularProgressIndicator(
+          modifier = Modifier.size(13.dp),
+          strokeWidth = 1.5.dp,
+          color = MaterialTheme.colorScheme.primary
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+      }
+      Icon(
+        imageVector = Icons.Rounded.KeyboardArrowDown,
+        contentDescription = if (expanded) "Collapse leaderboard" else "Expand leaderboard",
+        tint = TextMutedDark,
         modifier = Modifier
-          .fillMaxWidth()
-          .background(
-            Brush.horizontalGradient(
-              listOf(
-                NeonViolet.copy(alpha = 0.22f),
-                CookieGold.copy(alpha = 0.14f),
-                Color.Transparent
-              )
-            )
-          )
-          .padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          Icon(
-            imageVector = Icons.Default.EmojiEvents,
-            contentDescription = "Popular Leaderboard",
-            tint = CookieGold,
-            modifier = Modifier.size(20.dp)
-          )
-          Spacer(modifier = Modifier.width(8.dp))
-          Column {
-            Text(
-              text = "Popular Leaderboards",
-              style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              color = Color.White
-            )
-            Text(
-              text = "Top Ranked on AsuraComic & MangaMelon",
-              style = MaterialTheme.typography.labelSmall,
-              color = CookieGold
-            )
-          }
-        }
+          .size(19.dp)
+          .rotate(chevronRotation)
+      )
+    }
 
-        IconButton(
-          onClick = onRefresh,
-          modifier = Modifier.testTag("leaderboard_refresh_button")
+    AnimatedVisibility(
+      visible = expanded,
+      enter = expandVertically(tween(220)) + fadeIn(tween(180)),
+      exit = shrinkVertically(tween(200)) + fadeOut(tween(140))
+    ) {
+      Column(modifier = Modifier.fillMaxWidth()) {
+        // Quiet period tabs without emojis
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 6.dp, bottom = 6.dp),
+          verticalAlignment = Alignment.CenterVertically
         ) {
-          Icon(
-            imageVector = Icons.Default.Refresh,
-            contentDescription = "Refresh Leaderboard",
-            tint = CookieGold,
-            modifier = Modifier.size(18.dp)
-          )
-        }
-      }
-
-      // Period Switcher: Weekly | Monthly | All Time (like AsuraComic Popular Tabs)
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 12.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-      ) {
-        LeaderboardPeriod.entries.forEach { tab ->
-          val selected = tab == period
-          FilterChip(
-            selected = selected,
-            onClick = { onSelectPeriod(tab) },
-            label = {
-              Text(
-                text = "${tab.badge} ${tab.label}",
-                fontSize = 11.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                maxLines = 1
-              )
-            },
-            colors = FilterChipDefaults.filterChipColors(
-              selectedContainerColor = CookieGold,
-              selectedLabelColor = Color.Black,
-              containerColor = CookieSurfaceHighlight.copy(alpha = 0.7f),
-              labelColor = Color.White.copy(alpha = 0.85f)
-            ),
-            border = FilterChipDefaults.filterChipBorder(
-              enabled = true,
-              selected = selected,
-              borderColor = Color.White.copy(alpha = 0.14f),
-              selectedBorderColor = CookieGold
-            ),
-            modifier = Modifier
-              .weight(1f)
-              .testTag("leaderboard_tab_${tab.name.lowercase()}")
-          )
-        }
-      }
-
-      HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
-
-      when {
-        isLoading && mangas.isEmpty() -> {
           Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(20.dp),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            CircularProgressIndicator(
-              modifier = Modifier.size(18.dp),
-              strokeWidth = 2.dp,
-              color = CookieGold
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Text(
-              text = "Fetching ${period.label} Top Comics...",
-              color = Color.White.copy(alpha = 0.85f),
-              fontSize = 12.sp
-            )
-          }
-        }
-
-        mangas.isEmpty() -> {
-          Column(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-          ) {
-            Text(
-              text = "Leaderboard unavailable right now.",
-              color = Color.White.copy(alpha = 0.75f),
-              fontSize = 12.sp
-            )
-            TextButton(onClick = onRefresh) {
-              Text("Retry Leaderboard", color = CookieGold, fontWeight = FontWeight.Bold)
-            }
-          }
-        }
-
-        else -> {
-          val visibleItems = if (showFullTopTen) mangas else mangas.take(5)
-          visibleItems.forEachIndexed { idx, manga ->
-            LeaderboardRowItem(
-              rank = idx + 1,
-              manga = manga,
-              onClick = { onOpenManga(manga.id) }
-            )
-            if (idx < visibleItems.lastIndex) {
-              HorizontalDivider(
-                color = Color.White.copy(alpha = 0.06f),
-                modifier = Modifier.padding(horizontal = 12.dp)
+            LeaderboardPeriod.entries.forEach { tab ->
+              GenreChip(
+                label = tab.label,
+                isSelected = tab == period,
+                onClick = { onSelectPeriod(tab) },
+                modifier = Modifier.testTag("leaderboard_tab_${tab.name.lowercase()}")
               )
             }
           }
+          IconButton(
+            onClick = onRefresh,
+            modifier = Modifier.testTag("leaderboard_refresh_button")
+          ) {
+            Icon(
+              imageVector = Icons.Outlined.Refresh,
+              contentDescription = "Refresh rankings",
+              tint = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(18.dp)
+            )
+          }
+        }
 
-          if (mangas.size > 5) {
-            TextButton(
-              onClick = { showFullTopTen = !showFullTopTen },
-              contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        when {
+          isLoading && mangas.isEmpty() -> {
+            Row(
               modifier = Modifier
                 .fillMaxWidth()
-                .testTag("leaderboard_toggle_top10_button")
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+              horizontalArrangement = Arrangement.Center,
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 1.75.dp,
+                color = MaterialTheme.colorScheme.primary
+              )
+              Spacer(modifier = Modifier.width(10.dp))
+              Text(
+                text = "Loading ${period.label.lowercase()} rankings…",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+              )
+            }
+          }
+
+          mangas.isEmpty() -> {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
             ) {
               Text(
-                text = if (showFullTopTen) "Show Top 5" else "View Full Top ${mangas.size} Leaderboard",
-                color = CookieGold,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                text = "Rankings unavailable right now.",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMutedDark
               )
+              TextButton(onClick = onRefresh) {
+                Text(
+                  text = "Retry",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.primary
+                )
+              }
+            }
+          }
+
+          else -> {
+            val visibleItems = if (showFullTopTen) mangas else mangas.take(5)
+            visibleItems.forEachIndexed { idx, manga ->
+              LeaderboardRowItem(
+                rank = idx + 1,
+                manga = manga,
+                onClick = { onOpenManga(manga.id) }
+              )
+              if (idx < visibleItems.lastIndex) {
+                HorizontalDivider(
+                  color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                  thickness = 0.5.dp,
+                  modifier = Modifier.padding(horizontal = 16.dp)
+                )
+              }
+            }
+
+            if (mangas.size > 5) {
+              Box(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
+              ) {
+                TextButton(
+                  onClick = { showFullTopTen = !showFullTopTen },
+                  contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                  modifier = Modifier.testTag("leaderboard_toggle_top10_button")
+                ) {
+                  Text(
+                    text = if (showFullTopTen) "Show top 5" else "Show all ${mangas.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
+                  )
+                }
+              }
             }
           }
         }
       }
     }
+
+    HorizontalDivider(
+      color = MaterialTheme.colorScheme.outlineVariant,
+      thickness = 0.5.dp,
+      modifier = Modifier.padding(horizontal = 16.dp)
+    )
   }
 }
 
@@ -262,54 +266,29 @@ private fun LeaderboardRowItem(
   manga: MangaEntity,
   onClick: () -> Unit
 ) {
-  val rankBg = when (rank) {
-    1 -> CookieGold
-    2 -> Color(0xFFE2E8F0)
-    3 -> Color(0xFFD97706)
-    else -> CookieSurfaceHighlight
-  }
-  val rankTextColor = if (rank <= 3) Color.Black else Color.White.copy(alpha = 0.85f)
-
-  val (srcLabel, srcColor) = when (manga.sourceName.uppercase()) {
-    "ASURA" -> "ASURA" to NeonViolet
-    "MANGAMELON" -> "MELON" to EmeraldGreen
-    "MANGAPILL" -> "PILL" to EmeraldGreen
-    "WEEBCENTRAL" -> "WEEB" to ElectricCyan
-    else -> "DEX" to CookieGold
-  }
-
   Row(
     modifier = Modifier
       .fillMaxWidth()
-      .clickable { onClick() }
-      .padding(horizontal = 12.dp, vertical = 10.dp)
+      .clickable(onClick = onClick)
+      .padding(horizontal = 16.dp, vertical = 9.dp)
       .testTag("leaderboard_row_$rank"),
     verticalAlignment = Alignment.CenterVertically
   ) {
-    // Rank badge
+    Text(
+      text = String.format(Locale.US, "%02d", rank),
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = if (rank <= 3) FontWeight.SemiBold else FontWeight.Normal,
+      color = if (rank <= 3) MaterialTheme.colorScheme.primary else TextMutedDark,
+      modifier = Modifier.width(24.dp)
+    )
+
+    Spacer(modifier = Modifier.width(8.dp))
+
     Box(
       modifier = Modifier
-        .size(28.dp)
-        .clip(RoundedCornerShape(8.dp))
-        .background(rankBg),
-      contentAlignment = Alignment.Center
-    ) {
-      Text(
-        text = "#$rank",
-        color = rankTextColor,
-        fontSize = 11.sp,
-        fontWeight = FontWeight.Black
-      )
-    }
-
-    Spacer(modifier = Modifier.width(10.dp))
-
-    // Cover Thumbnail
-    Box(
-      modifier = Modifier
-        .size(width = 44.dp, height = 60.dp)
-        .clip(RoundedCornerShape(8.dp))
-        .background(CookieSurfaceHighlight)
+        .size(width = 36.dp, height = 50.dp)
+        .clip(RoundedCornerShape(6.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
       MangaCoverImage(
         coverUrl = manga.coverUrl,
@@ -326,57 +305,42 @@ private fun LeaderboardRowItem(
       Text(
         text = manga.title,
         style = MaterialTheme.typography.bodyMedium,
-        fontWeight = FontWeight.Bold,
-        color = Color.White,
+        fontWeight = FontWeight.Medium,
+        color = MaterialTheme.colorScheme.onBackground,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis
       )
       Spacer(modifier = Modifier.height(2.dp))
-      Text(
-        text = manga.genres,
-        style = MaterialTheme.typography.bodySmall,
-        color = Color.White.copy(alpha = 0.65f),
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        fontSize = 11.sp
-      )
-      Spacer(modifier = Modifier.height(4.dp))
-      Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(Color.Black.copy(alpha = 0.55f))
-            .padding(horizontal = 5.dp, vertical = 1.dp)
-        ) {
-          Text(
-            text = srcLabel,
-            color = srcColor,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Black
-          )
+      val meta = buildString {
+        if (manga.sourceName != "LOCAL") {
+          append(KuroFilterCatalog.sourceCodeShort(manga.sourceName))
         }
-        Spacer(modifier = Modifier.width(8.dp))
-        Icon(
-          imageVector = Icons.Default.Star,
-          contentDescription = null,
-          tint = CookieGold,
-          modifier = Modifier.size(12.dp)
-        )
-        Spacer(modifier = Modifier.width(2.dp))
+        if (manga.rating > 0f) {
+          if (isNotEmpty()) append(" · ")
+          append(String.format(Locale.US, "%.1f", manga.rating))
+        }
+        val firstGenre = manga.genres.split(",").firstOrNull()?.trim().orEmpty()
+        if (firstGenre.isNotBlank()) {
+          if (isNotEmpty()) append(" · ")
+          append(firstGenre)
+        }
+      }
+      if (meta.isNotBlank()) {
         Text(
-          text = String.format("%.1f", manga.rating),
-          color = Color.White.copy(alpha = 0.9f),
-          fontSize = 11.sp,
-          fontWeight = FontWeight.SemiBold
+          text = meta,
+          style = MaterialTheme.typography.labelSmall,
+          color = TextMutedDark,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
         )
       }
     }
 
     Icon(
-      imageVector = Icons.Default.ChevronRight,
-      contentDescription = "Open Series",
-      tint = Color.White.copy(alpha = 0.45f),
-      modifier = Modifier.size(20.dp)
+      imageVector = Icons.Rounded.ChevronRight,
+      contentDescription = "Open series",
+      tint = TextMutedDark,
+      modifier = Modifier.size(18.dp)
     )
   }
 }

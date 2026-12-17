@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import com.example.browser.AdBlockerEngine
+import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -31,6 +32,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.json.JSONTokener
 import java.lang.ref.WeakReference
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -49,11 +52,15 @@ class HeadlessWebScraper(private val appContext: Context) {
   private val mutex = Mutex()
   private val recentTimeouts = ConcurrentHashMap<String, Long>()
   private var consecutiveRendererCrashes = 0
+  @Volatile
   private var cooldownUntilMs = 0L
+  private var activeEvalCont: CancellableContinuation<String?>? = null
 
   init {
     activeScraperRef = WeakReference(this)
   }
+
+  fun isInCooldown(): Boolean = System.currentTimeMillis() < cooldownUntilMs
 
   fun clearCooldowns() {
     recentTimeouts.clear()
@@ -176,7 +183,7 @@ class HeadlessWebScraper(private val appContext: Context) {
       isClickable = false
       isLongClickable = false
       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-      setBackgroundColor(Color.TRANSPARENT)
+      setBackgroundColor(Color.BLACK)
     }
 
     override fun dispatchTouchEvent(ev: MotionEvent?): Boolean = false
@@ -193,66 +200,74 @@ class HeadlessWebScraper(private val appContext: Context) {
       ?: (activity?.window?.decorView as? ViewGroup)
 
     val existing = cachedWebView
-    if (existing != null) {
+    if (existing != null && !isWebViewDestroyed(existing)) {
       cachedContextWrapper?.baseContext = activity ?: appContext.applicationContext
       if (contentRoot != null) {
-        ensureMountedBehindRoot(existing, contentRoot)
+        ensureMountedBehindRoot(existing, contentRoot, cachedContextWrapper ?: appContext.applicationContext)
       }
       return existing
     }
+    if (existing != null) {
+      cachedWebView = null
+    }
 
-    CookieManager.getInstance().setAcceptCookie(true)
-    val wrapper = MutableContextWrapper(activity ?: appContext.applicationContext)
+    val baseCtx = activity ?: appContext.applicationContext
+    val wrapper = MutableContextWrapper(baseCtx)
     cachedContextWrapper = wrapper
     val resolvedUa = KuroHttpClient.resolveBrowserUserAgent(wrapper)
+    runCatching { CookieManager.getInstance().setAcceptCookie(true) }
 
     return WebView(wrapper).apply {
-      setBackgroundColor(Color.TRANSPARENT)
+      // Opaque compact surface with software rendering avoids GPU/EGL/SwiftShader compositor SIGSEGV
+      setBackgroundColor(Color.BLACK)
+      setLayerType(View.LAYER_TYPE_SOFTWARE, null)
       isFocusable = false
       isFocusableInTouchMode = false
       isClickable = false
       importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+      webViewClient = createSafeIdleClient { crashed ->
+        recordRendererCrash()
+        destroyCachedWebView(crashed)
+      }
       settings.apply {
         javaScriptEnabled = true
         domStorageEnabled = true
-        databaseEnabled = true
+        databaseEnabled = false
+        allowFileAccess = false
+        allowContentAccess = false
         loadWithOverviewMode = true
         useWideViewPort = true
-        loadsImagesAutomatically = true
-        blockNetworkImage = false
+        // DOM/JS extractors only read image URLs; skipping image decoding cuts renderer RAM & codec crashes
+        loadsImagesAutomatically = false
+        blockNetworkImage = true
+        offscreenPreRaster = false
         mediaPlaybackRequiresUserGesture = true
         setGeolocationEnabled(false)
         setSupportMultipleWindows(false)
         javaScriptCanOpenWindowsAutomatically = false
-        mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+        mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         userAgentString = resolvedUa
       }
       webChromeClient = WebChromeClient()
-      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+      runCatching { CookieManager.getInstance().setAcceptThirdPartyCookies(this, true) }
       if (contentRoot != null) {
-        ensureMountedBehindRoot(this, contentRoot)
+        ensureMountedBehindRoot(this, contentRoot, wrapper)
       } else {
-        layout(0, 0, 1080, 1920)
+        layout(0, 0, SCRAPER_WIDTH_PX, SCRAPER_HEIGHT_PX)
       }
     }.also { cachedWebView = it }
   }
 
-  private fun ensureMountedBehindRoot(wv: WebView, contentRoot: ViewGroup) {
+  private fun ensureMountedBehindRoot(wv: WebView, contentRoot: ViewGroup, hostContext: Context) {
     try {
       var host = cachedHostView
       if (host == null) {
-        host = NonInteractiveWebViewHost(appContext.applicationContext)
+        host = NonInteractiveWebViewHost(hostContext)
         cachedHostView = host
       }
       if (wv.parent !== host) {
         (wv.parent as? ViewGroup)?.removeView(wv)
-        host.addView(
-          wv,
-          FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.MATCH_PARENT
-          )
-        )
+        host.addView(wv, FrameLayout.LayoutParams(SCRAPER_WIDTH_PX, SCRAPER_HEIGHT_PX))
       }
       host.alpha = 1f
       host.translationX = 0f
@@ -260,10 +275,8 @@ class HeadlessWebScraper(private val appContext: Context) {
       host.visibility = View.VISIBLE
       if (host.parent !== contentRoot) {
         (host.parent as? ViewGroup)?.removeView(host)
-        val width = if (contentRoot.width > 0) ViewGroup.LayoutParams.MATCH_PARENT else 1080
-        val height = if (contentRoot.height > 0) ViewGroup.LayoutParams.MATCH_PARENT else 1920
         // Index 0 places the host strictly behind the opaque ComposeView surface
-        contentRoot.addView(host, 0, FrameLayout.LayoutParams(width, height))
+        contentRoot.addView(host, 0, FrameLayout.LayoutParams(SCRAPER_WIDTH_PX, SCRAPER_HEIGHT_PX))
       } else if (contentRoot.indexOfChild(host) != 0) {
         contentRoot.removeView(host)
         contentRoot.addView(host, 0)
@@ -280,11 +293,58 @@ class HeadlessWebScraper(private val appContext: Context) {
     val rendererGone: Boolean
   )
 
+  private fun abortActiveEval() {
+    val cont = activeEvalCont
+    activeEvalCont = null
+    if (cont != null && cont.isActive) {
+      cont.resume(null)
+    }
+  }
+
+  private fun handleRendererCrash(view: WebView?, onLocalGone: () -> Unit) {
+    onLocalGone()
+    recordRendererCrash()
+    abortActiveEval()
+    destroyCachedWebView(view)
+  }
+
+  private fun installPollingClient(wv: WebView, onLocalGone: () -> Unit) {
+    if (isWebViewDestroyed(wv)) return
+    wv.webViewClient = object : WebViewClient() {
+      override fun shouldInterceptRequest(
+        view: WebView?,
+        request: WebResourceRequest?
+      ): WebResourceResponse? {
+        val reqUrl = request?.url?.toString()
+        val isMain = request?.isForMainFrame == true
+        return if (shouldBlockHeadlessSubresource(reqUrl, isMain)) {
+          AdBlockerEngine.emptyResponse()
+        } else {
+          super.shouldInterceptRequest(view, request)
+        }
+      }
+
+      override fun onRenderProcessGone(
+        view: WebView?,
+        detail: RenderProcessGoneDetail?
+      ): Boolean {
+        handleRendererCrash(view, onLocalGone)
+        return true
+      }
+    }
+  }
+
   private suspend fun loadPage(
     wv: WebView,
     url: String,
     onRendererGone: () -> Unit
   ): PageLoadOutcome = suspendCancellableCoroutine { cont ->
+    if (isWebViewDestroyed(wv)) {
+      if (cont.isActive) {
+        cont.resume(PageLoadOutcome(false, null, url, "Renderer process unavailable", true))
+      }
+      return@suspendCancellableCoroutine
+    }
     var httpStatus: Int? = null
     var lastUrl: String? = url
     wv.webViewClient = object : WebViewClient() {
@@ -293,7 +353,8 @@ class HeadlessWebScraper(private val appContext: Context) {
         request: WebResourceRequest?
       ): WebResourceResponse? {
         val reqUrl = request?.url?.toString()
-        if (AdBlockerEngine.isBlockedUrl(reqUrl)) {
+        val isMain = request?.isForMainFrame == true
+        if (shouldBlockHeadlessSubresource(reqUrl, isMain)) {
           return AdBlockerEngine.emptyResponse()
         }
         return super.shouldInterceptRequest(view, request)
@@ -334,24 +395,33 @@ class HeadlessWebScraper(private val appContext: Context) {
         view: WebView?,
         detail: RenderProcessGoneDetail?
       ): Boolean {
-        onRendererGone()
-        destroyCachedWebView(view)
+        handleRendererCrash(view, onRendererGone)
         if (cont.isActive) {
           cont.resume(PageLoadOutcome(false, httpStatus, lastUrl, "Renderer process crashed", true))
         }
         return true
       }
     }
-    wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+    try {
+      wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
+    } catch (t: Throwable) {
+      if (cont.isActive) {
+        cont.resume(PageLoadOutcome(false, httpStatus, lastUrl, t.message ?: "loadUrl failed", false))
+      }
+    }
   }
 
   private fun recordRendererCrash() {
     consecutiveRendererCrashes++
-    if (consecutiveRendererCrashes >= 2) {
-      cooldownUntilMs = System.currentTimeMillis() + 25_000L
-      consecutiveRendererCrashes = 0
-    }
+    val backoffMs = if (consecutiveRendererCrashes == 1) 20_000L else 60_000L
+    cooldownUntilMs = maxOf(cooldownUntilMs, System.currentTimeMillis() + backoffMs)
   }
+
+  private fun safeUrl(wv: WebView, fallback: String?): String? =
+    if (isWebViewDestroyed(wv)) fallback else runCatching { wv.url }.getOrNull() ?: fallback
+
+  private fun safeTitle(wv: WebView): String? =
+    if (isWebViewDestroyed(wv)) null else runCatching { wv.title }.getOrNull()
 
   private suspend fun runCatalogExtraction(
     url: String,
@@ -368,10 +438,7 @@ class HeadlessWebScraper(private val appContext: Context) {
       setRendererImportant(wv, important = true)
       wv.onResume()
 
-      val load = loadPage(wv, url) {
-        rendererGone = true
-        recordRendererCrash()
-      }
+      val load = loadPage(wv, url) { rendererGone = true }
       if (load.rendererGone || rendererGone) {
         return WebExtractionResult(
           finalUrl = load.finalUrl,
@@ -389,27 +456,8 @@ class HeadlessWebScraper(private val appContext: Context) {
       }
       consecutiveRendererCrashes = 0
 
-      // Install crash watcher for the polling phase so a mid-poll crash doesn't crash the process
-      wv.webViewClient = object : WebViewClient() {
-        override fun shouldInterceptRequest(
-          view: WebView?,
-          request: WebResourceRequest?
-        ): WebResourceResponse? {
-          val reqUrl = request?.url?.toString()
-          return if (AdBlockerEngine.isBlockedUrl(reqUrl)) AdBlockerEngine.emptyResponse()
-          else super.shouldInterceptRequest(view, request)
-        }
-
-        override fun onRenderProcessGone(
-          view: WebView?,
-          detail: RenderProcessGoneDetail?
-        ): Boolean {
-          rendererGone = true
-          recordRendererCrash()
-          destroyCachedWebView(view)
-          return true
-        }
-      }
+      // Install crash watcher for the polling phase so a mid-poll crash never terminates the app
+      installPollingClient(wv) { rendererGone = true }
 
       // If caller requested interactive search-form submission (e.g. MangaMelon fallback), submit it now
       if (!searchInputQuery.isNullOrBlank()) {
@@ -451,8 +499,8 @@ class HeadlessWebScraper(private val appContext: Context) {
           cfWaitTicks++
           lastResult.set(
             WebExtractionResult(
-              finalUrl = wv.url ?: load.finalUrl,
-              pageTitle = wv.title,
+              finalUrl = safeUrl(wv, load.finalUrl),
+              pageTitle = safeTitle(wv),
               httpStatus = load.httpStatus,
               challengeDetected = true,
               errorReason = "Waiting for Cloudflare/security check"
@@ -524,7 +572,7 @@ class HeadlessWebScraper(private val appContext: Context) {
         payload = if (bestCount > 0) bestPayload else null,
         httpStatus = load.httpStatus,
         finalUrl = diag.optString("url").ifBlank { load.finalUrl },
-        pageTitle = diag.optString("title").ifBlank { wv.title },
+        pageTitle = diag.optString("title").ifBlank { safeTitle(wv) },
         challengeDetected = stillCf && bestCount == 0,
         linkCount = diag.optInt("links", 0),
         imageCount = diag.optInt("imgs", 0),
@@ -560,15 +608,13 @@ class HeadlessWebScraper(private val appContext: Context) {
       wv.onResume()
 
       // Step 1: Direct Chromium navigation to apiUrl (fast single round-trip)
-      val direct = loadPage(wv, apiUrl) {
-        rendererGone = true
-        recordRendererCrash()
-      }
+      val direct = loadPage(wv, apiUrl) { rendererGone = true }
       if (direct.rendererGone || rendererGone) {
         return WebExtractionResult(finalUrl = apiUrl, rendererCrashed = true, errorReason = "Renderer crashed")
           .also { lastResult.set(it) }
       }
       if (direct.finished) {
+        installPollingClient(wv) { rendererGone = true }
         for (i in 0 until 10) {
           if (rendererGone) break
           val isCf = evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true"
@@ -585,19 +631,20 @@ class HeadlessWebScraper(private val appContext: Context) {
             return WebExtractionResult(
               payload = raw,
               httpStatus = direct.httpStatus ?: 200,
-              finalUrl = wv.url ?: apiUrl,
-              pageTitle = wv.title
+              finalUrl = safeUrl(wv, apiUrl),
+              pageTitle = safeTitle(wv)
             ).also { lastResult.set(it) }
           }
           delay(250L)
         }
       }
+      if (rendererGone) {
+        return WebExtractionResult(finalUrl = apiUrl, rendererCrashed = true, errorReason = "Renderer crashed")
+          .also { lastResult.set(it) }
+      }
 
       // Step 2: Load originUrl and call fetch(apiUrl)
-      val originLoad = loadPage(wv, originUrl) {
-        rendererGone = true
-        recordRendererCrash()
-      }
+      val originLoad = loadPage(wv, originUrl) { rendererGone = true }
       if (originLoad.rendererGone || rendererGone) {
         return WebExtractionResult(finalUrl = originUrl, rendererCrashed = true, errorReason = "Renderer crashed")
           .also { lastResult.set(it) }
@@ -609,6 +656,7 @@ class HeadlessWebScraper(private val appContext: Context) {
           errorReason = originLoad.errorReason ?: direct.errorReason ?: "Failed to load origin"
         ).also { lastResult.set(it) }
       }
+      installPollingClient(wv) { rendererGone = true }
 
       var cfTicks = 0
       while (cfTicks < 12 && !rendererGone) {
@@ -616,10 +664,14 @@ class HeadlessWebScraper(private val appContext: Context) {
         delay(450L)
         cfTicks++
       }
+      if (rendererGone) {
+        return WebExtractionResult(finalUrl = originUrl, rendererCrashed = true, errorReason = "Renderer crashed")
+          .also { lastResult.set(it) }
+      }
       if (evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true") {
         return WebExtractionResult(
-          finalUrl = wv.url ?: originUrl,
-          pageTitle = wv.title,
+          finalUrl = safeUrl(wv, originUrl),
+          pageTitle = safeTitle(wv),
           httpStatus = originLoad.httpStatus,
           challengeDetected = true,
           errorReason = "Cloudflare verification required"
@@ -668,13 +720,13 @@ class HeadlessWebScraper(private val appContext: Context) {
             payload = body,
             httpStatus = status.takeIf { it > 0 },
             finalUrl = apiUrl,
-            pageTitle = wv.title
+            pageTitle = safeTitle(wv)
           ).also { lastResult.set(it) }
         }
         return WebExtractionResult(
           finalUrl = apiUrl,
           httpStatus = status.takeIf { it > 0 } ?: direct.httpStatus,
-          pageTitle = wv.title,
+          pageTitle = safeTitle(wv),
           errorReason = err.ifBlank { "fetch returned HTTP $status" }
         ).also { lastResult.set(it) }
       }
@@ -682,8 +734,9 @@ class HeadlessWebScraper(private val appContext: Context) {
       WebExtractionResult(
         finalUrl = apiUrl,
         httpStatus = direct.httpStatus,
-        pageTitle = wv.title,
-        errorReason = direct.errorReason ?: "Browser fetch returned no response"
+        pageTitle = safeTitle(wv),
+        rendererCrashed = rendererGone,
+        errorReason = if (rendererGone) "Renderer crashed" else (direct.errorReason ?: "Browser fetch returned no response")
       ).also { lastResult.set(it) }
     } catch (t: Throwable) {
       WebExtractionResult(finalUrl = apiUrl, errorReason = t.message).also { lastResult.set(it) }
@@ -705,12 +758,10 @@ class HeadlessWebScraper(private val appContext: Context) {
       wv = getOrCreateWebView()
       setRendererImportant(wv, important = true)
       wv.onResume()
-      val load = loadPage(wv, url) {
-        rendererGone = true
-        recordRendererCrash()
-      }
+      val load = loadPage(wv, url) { rendererGone = true }
       if (!load.finished || load.rendererGone || rendererGone) return null
       consecutiveRendererCrashes = 0
+      installPollingClient(wv) { rendererGone = true }
 
       var attempts = 0
       var nonCfTicks = 0
@@ -770,55 +821,89 @@ class HeadlessWebScraper(private val appContext: Context) {
   }
 
   private fun setRendererImportant(wv: WebView, important: Boolean) {
+    if (isWebViewDestroyed(wv)) return
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       runCatching {
         wv.setRendererPriorityPolicy(
-          if (important) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_BOUND,
-          false
+          if (important) WebView.RENDERER_PRIORITY_IMPORTANT else WebView.RENDERER_PRIORITY_WAIVED,
+          !important
         )
       }
     }
   }
 
   private suspend fun resetWebViewQuietly(wv: WebView?, rendererGone: Boolean) {
-    if (rendererGone || wv == null) return
     withContext(NonCancellable + Dispatchers.Main) {
+      abortActiveEval()
       try {
+        cachedHostView?.visibility = View.INVISIBLE
+        if (rendererGone || wv == null || isWebViewDestroyed(wv)) return@withContext
         setRendererImportant(wv, important = false)
-        wv.webViewClient = WebViewClient()
+        // Always keep a crash-safe WebViewClient installed so an idle renderer death never kills the app
+        wv.webViewClient = createSafeIdleClient { crashed ->
+          recordRendererCrash()
+          destroyCachedWebView(crashed)
+        }
         wv.stopLoading()
         wv.loadUrl("about:blank")
+        wv.onPause()
       } catch (_: Throwable) {
       }
     }
   }
 
-  private suspend fun evaluateJsString(wv: WebView, script: String): String? =
-    suspendCancellableCoroutine { cont ->
-      try {
-        wv.evaluateJavascript(script) { raw ->
-          if (!cont.isActive) return@evaluateJavascript
-          if (raw == null || raw == "null") {
-            cont.resume(null)
-            return@evaluateJavascript
-          }
-          val unquoted = try {
-            if (raw.startsWith("\"") && raw.endsWith("\"")) {
-              JSONTokener(raw).nextValue().toString()
-            } else {
+  private suspend fun evaluateJsString(
+    wv: WebView,
+    script: String,
+    timeoutMs: Long = 4_000L
+  ): String? {
+    if (isWebViewDestroyed(wv)) return null
+    return withTimeoutOrNull(timeoutMs) {
+      suspendCancellableCoroutine { cont ->
+        if (isWebViewDestroyed(wv)) {
+          if (cont.isActive) cont.resume(null)
+          return@suspendCancellableCoroutine
+        }
+        activeEvalCont = cont
+        cont.invokeOnCancellation {
+          if (activeEvalCont === cont) activeEvalCont = null
+        }
+        try {
+          wv.evaluateJavascript(script) { raw ->
+            if (activeEvalCont === cont) activeEvalCont = null
+            if (!cont.isActive) return@evaluateJavascript
+            if (raw == null || raw == "null") {
+              cont.resume(null)
+              return@evaluateJavascript
+            }
+            val unquoted = try {
+              if (raw.startsWith("\"") && raw.endsWith("\"")) {
+                JSONTokener(raw).nextValue().toString()
+              } else {
+                raw
+              }
+            } catch (_: Exception) {
               raw
             }
-          } catch (_: Exception) {
-            raw
+            cont.resume(unquoted)
           }
-          cont.resume(unquoted)
+        } catch (_: Throwable) {
+          if (activeEvalCont === cont) activeEvalCont = null
+          if (cont.isActive) cont.resume(null)
         }
-      } catch (_: Throwable) {
-        if (cont.isActive) cont.resume(null)
       }
     }
+  }
 
   companion object {
+    private const val SCRAPER_WIDTH_PX = 390
+    private const val SCRAPER_HEIGHT_PX = 760
+
+    private val blockedSubresourceExtRegex = Regex(
+      """\.(?:png|jpe?g|webp|avif|gif|ico|bmp|svg|mp4|webm|m3u8|mpd|ts|m4s|mp3|ogg|wav|m4a|flac|woff2?|ttf|otf|eot)(?:$|[?#])""",
+      RegexOption.IGNORE_CASE
+    )
+
     @Volatile
     private var hostActivityRef: WeakReference<Activity>? = null
 
@@ -834,10 +919,66 @@ class HeadlessWebScraper(private val appContext: Context) {
     @Volatile
     private var cachedHostView: FrameLayout? = null
 
+    private val destroyedWebViews: MutableSet<WebView> =
+      Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+    internal fun shouldBlockHeadlessSubresource(url: String?, isMainFrame: Boolean): Boolean {
+      if (isMainFrame || url.isNullOrBlank()) return false
+      val lower = url.lowercase()
+      if (lower.startsWith("about:") || lower.startsWith("data:") || lower.startsWith("blob:")) return false
+      // Always allow Cloudflare challenge resources untouched
+      if (lower.contains("challenges.cloudflare.com") || lower.contains("/cdn-cgi/")) return false
+      if (AdBlockerEngine.isBlockedUrl(url)) return true
+      return blockedSubresourceExtRegex.containsMatchIn(lower)
+    }
+
+    internal fun isWebViewDestroyed(view: WebView?): Boolean =
+      view == null || destroyedWebViews.contains(view)
+
+    /**
+     * WebViewClient that safely absorbs renderer crashes during idle or teardown states so
+     * Android WebView never terminates the host application process.
+     */
+    internal fun createSafeIdleClient(onGone: (WebView?) -> Unit = { safeDestroyWebView(it) }): WebViewClient =
+      object : WebViewClient() {
+        override fun onRenderProcessGone(
+          view: WebView?,
+          detail: RenderProcessGoneDetail?
+        ): Boolean {
+          onGone(view)
+          return true
+        }
+      }
+
+    /**
+     * Removes [view] from its parent before calling [WebView.destroy], guarded against double-destroy
+     * and keeping a crash-safe [WebViewClient] attached during teardown.
+     */
+    internal fun safeDestroyWebView(view: WebView?) {
+      if (view == null || !destroyedWebViews.add(view)) return
+      runCatching { view.stopLoading() }
+      runCatching { view.webChromeClient = null }
+      runCatching { view.webViewClient = createSafeIdleClient {} }
+      runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+      runCatching { view.onPause() }
+      runCatching { view.destroy() }
+    }
+
     fun attachHostActivity(activity: Activity) {
       KuroHttpClient.resolveBrowserUserAgent(activity)
       hostActivityRef = WeakReference(activity)
       cachedContextWrapper?.baseContext = activity
+    }
+
+    fun onHostStopped(activity: Activity) {
+      if (hostActivityRef?.get() !== activity) return
+      runCatching {
+        cachedHostView?.visibility = View.INVISIBLE
+        val wv = cachedWebView
+        if (wv != null && !isWebViewDestroyed(wv)) {
+          wv.onPause()
+        }
+      }
     }
 
     fun detachHostActivity(activity: Activity) {
@@ -851,18 +992,21 @@ class HeadlessWebScraper(private val appContext: Context) {
         if (host != null && (host.parent === contentRoot || host.parent === decorRoot)) {
           (host.parent as? ViewGroup)?.removeView(host)
         }
+        val wv = cachedWebView
+        if (wv != null && !isWebViewDestroyed(wv)) {
+          wv.onPause()
+        }
         cachedContextWrapper?.baseContext = activity.applicationContext
       } catch (_: Throwable) {
       }
     }
 
     private fun destroyCachedWebView(view: WebView?) {
-      cachedWebView = null
-      try {
-        (view?.parent as? ViewGroup)?.removeView(view)
-        view?.destroy()
-      } catch (_: Throwable) {
+      if (view == null || cachedWebView === view) {
+        cachedWebView = null
       }
+      runCatching { cachedHostView?.visibility = View.INVISIBLE }
+      safeDestroyWebView(view)
     }
 
     fun clearAllCooldowns() {

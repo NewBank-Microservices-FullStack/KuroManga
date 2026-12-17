@@ -80,6 +80,7 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.browser.AdBlockerEngine
 import com.example.data.local.MangaEntity
 import com.example.data.model.OnlineSource
+import com.example.data.remote.HeadlessWebScraper
 import com.example.data.remote.KuroHttpClient
 import com.example.data.remote.SourceDiagnostic
 import com.example.data.remote.SourceDiagnosticsFormatter
@@ -340,18 +341,12 @@ fun SourceVerifyDialog(
               }
             } else {
               key(request, webViewGeneration) {
+                var isWebViewDestroyed by remember { mutableStateOf(false) }
                 DisposableEffect(Unit) {
                   onDispose {
-                    try {
-                      webViewRef?.apply {
-                        stopLoading()
-                        webViewClient = WebViewClient()
-                        webChromeClient = null
-                        (parent as? ViewGroup)?.removeView(this)
-                        onPause()
-                        destroy()
-                      }
-                    } catch (_: Throwable) {
+                    if (!isWebViewDestroyed) {
+                      isWebViewDestroyed = true
+                      HeadlessWebScraper.safeDestroyWebView(webViewRef)
                     }
                     webViewRef = null
                   }
@@ -368,7 +363,9 @@ fun SourceVerifyDialog(
                       settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        databaseEnabled = true
+                        databaseEnabled = false
+                        allowFileAccess = false
+                        allowContentAccess = false
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         builtInZoomControls = true
@@ -422,11 +419,8 @@ fun SourceVerifyDialog(
                           view: WebView?,
                           detail: RenderProcessGoneDetail?
                         ): Boolean {
-                          try {
-                            (view?.parent as? ViewGroup)?.removeView(view)
-                            view?.destroy()
-                          } catch (_: Throwable) {
-                          }
+                          isWebViewDestroyed = true
+                          HeadlessWebScraper.safeDestroyWebView(view)
                           webViewRef = null
                           isLoading = false
                           rendererCrashed = true
@@ -439,7 +433,9 @@ fun SourceVerifyDialog(
                     }
                   },
                   update = { view ->
-                    webViewRef = view
+                    if (!isWebViewDestroyed && !HeadlessWebScraper.isWebViewDestroyed(view)) {
+                      webViewRef = view
+                    }
                   }
                 )
               }
@@ -791,14 +787,17 @@ private fun DiagMetaChip(text: String, color: Color) {
 }
 
 private suspend fun evaluateJsSuspend(webView: WebView, script: String): String? =
-  withContext(Dispatchers.Main.immediate) {
-    suspendCancellableCoroutine { cont ->
-      try {
-        webView.evaluateJavascript(script) { value ->
-          if (cont.isActive) cont.resume(value)
+  withTimeoutOrNull(4_000L) {
+    withContext(Dispatchers.Main.immediate) {
+      if (HeadlessWebScraper.isWebViewDestroyed(webView)) return@withContext null
+      suspendCancellableCoroutine { cont ->
+        try {
+          webView.evaluateJavascript(script) { value ->
+            if (cont.isActive) cont.resume(value)
+          }
+        } catch (_: Throwable) {
+          if (cont.isActive) cont.resume(null)
         }
-      } catch (_: Throwable) {
-        if (cont.isActive) cont.resume(null)
       }
     }
   }

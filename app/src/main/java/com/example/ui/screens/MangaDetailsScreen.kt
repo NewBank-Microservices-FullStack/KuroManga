@@ -2,49 +2,59 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.DownloadDone
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,13 +76,11 @@ import com.example.data.local.ChapterEntity
 import com.example.data.model.OnlineSource
 import com.example.data.model.ReadingStatus
 import com.example.ui.MangaViewModel
-import com.example.ui.components.GenreChip
+import com.example.ui.components.KuroFilterCatalog
 import com.example.ui.components.MangaCoverImage
-import com.example.ui.theme.CookieGold
-import com.example.ui.theme.CookieSurfaceVariantDark
-import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldGreen
-import com.example.ui.theme.NeonViolet
+import com.example.ui.theme.TextMutedDark
+import java.util.Locale
 
 @Composable
 fun MangaDetailsScreen(
@@ -90,6 +98,7 @@ fun MangaDetailsScreen(
   val detailsStatusMessage by viewModel.detailsStatusMessage.collectAsStateWithLifecycle()
   var synopsisExpanded by remember { mutableStateOf(false) }
   var showStatusMenu by remember { mutableStateOf(false) }
+  var showServerMenu by remember { mutableStateOf(false) }
 
   if (manga == null) {
     Box(
@@ -98,678 +107,683 @@ fun MangaDetailsScreen(
         .background(MaterialTheme.colorScheme.background),
       contentAlignment = Alignment.Center
     ) {
-      Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        CircularProgressIndicator(color = CookieGold, strokeWidth = 3.dp)
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-          text = "Loading KuroManga details...",
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          fontSize = 13.sp
-        )
-      }
+      CircularProgressIndicator(
+        color = MaterialTheme.colorScheme.primary,
+        strokeWidth = 2.dp,
+        modifier = Modifier.size(26.dp)
+      )
     }
     return
   }
 
   val currentManga = manga!!
+  val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+  val bg = MaterialTheme.colorScheme.background
 
-  LazyColumn(
+  BoxWithConstraints(
     modifier = modifier
       .fillMaxSize()
+      .background(bg)
       .testTag("manga_details_screen"),
-    contentPadding = PaddingValues(bottom = 90.dp)
+    contentAlignment = Alignment.TopCenter
   ) {
-    // Header & Backdrop
-    item {
-      Box(
-        modifier = Modifier
-          .fillMaxWidth()
-          .height(260.dp)
-      ) {
-        MangaCoverImage(
-          coverUrl = currentManga.coverUrl,
-          coverDrawableName = currentManga.coverDrawableName,
-          contentDescription = currentManga.title,
-          contentScale = ContentScale.Crop,
-          modifier = Modifier.fillMaxSize()
-        )
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxSize()
+        .widthIn(max = 840.dp),
+      contentPadding = PaddingValues(bottom = navBarBottom + 32.dp)
+    ) {
+      // Soft atmospheric header & cover
+      item(key = "details_hero") {
         Box(
           modifier = Modifier
-            .fillMaxSize()
-            .background(
-              Brush.verticalGradient(
-                listOf(
-                  Color.Black.copy(alpha = 0.5f),
-                  MaterialTheme.colorScheme.background.copy(alpha = 0.85f),
-                  MaterialTheme.colorScheme.background
+            .fillMaxWidth()
+            .height(276.dp)
+        ) {
+          MangaCoverImage(
+            coverUrl = currentManga.coverUrl,
+            coverDrawableName = currentManga.coverDrawableName,
+            contentDescription = currentManga.title,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+          )
+          Box(
+            modifier = Modifier
+              .fillMaxSize()
+              .background(
+                Brush.verticalGradient(
+                  listOf(
+                    bg.copy(alpha = 0.55f),
+                    bg.copy(alpha = 0.86f),
+                    bg
+                  )
                 )
               )
-            )
-        )
+          )
 
-        // Top App Bar Controls
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          IconButton(
-            onClick = onBack,
+          // Top bar (Back + Bookmark only; respects status bar inset)
+          Row(
             modifier = Modifier
-              .clip(CircleShape)
-              .background(Color.Black.copy(alpha = 0.5f))
-              .testTag("details_back_button")
+              .fillMaxWidth()
+              .statusBarsPadding()
+              .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
           ) {
-            Icon(
-              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-              contentDescription = "Back",
-              tint = Color.White
-            )
-          }
-
-          Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (currentManga.sourceName != "LOCAL") {
-              IconButton(
-                onClick = { viewModel.refreshChaptersForSelected() },
-                enabled = !isLoadingChapters,
-                modifier = Modifier
-                  .clip(CircleShape)
-                  .background(Color.Black.copy(alpha = 0.5f))
-                  .testTag("details_top_refresh_button")
-              ) {
-                Icon(
-                  imageVector = Icons.Default.Refresh,
-                  contentDescription = "Refresh Chapters",
-                  tint = CookieGold
-                )
-              }
+            IconButton(
+              onClick = onBack,
+              modifier = Modifier
+                .clip(CircleShape)
+                .background(bg.copy(alpha = 0.45f))
+                .testTag("details_back_button")
+            ) {
+              Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = "Back",
+                tint = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(21.dp)
+              )
             }
+
             IconButton(
               onClick = { viewModel.toggleFavorite(currentManga.id) },
               modifier = Modifier
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.5f))
+                .background(bg.copy(alpha = 0.45f))
                 .testTag("details_favorite_button")
             ) {
               Icon(
                 imageVector = if (currentManga.isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                contentDescription = "Favorite",
-                tint = if (currentManga.isFavorite) CookieGold else Color.White
+                contentDescription = if (currentManga.isFavorite) "Remove bookmark" else "Bookmark",
+                tint = if (currentManga.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.size(21.dp)
               )
             }
           }
-        }
 
-        // Hero Info Layer
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .align(Alignment.BottomStart)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-          verticalAlignment = Alignment.Bottom
-        ) {
-          Card(
-            shape = RoundedCornerShape(12.dp),
+          // Clean cover + title metadata
+          Row(
             modifier = Modifier
-              .width(96.dp)
-              .aspectRatio(0.72f),
-            elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+              .fillMaxWidth()
+              .align(Alignment.BottomStart)
+              .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.Bottom
           ) {
-            MangaCoverImage(
-              coverUrl = currentManga.coverUrl,
-              coverDrawableName = currentManga.coverDrawableName,
-              contentDescription = currentManga.title,
-              contentScale = ContentScale.Crop,
-              modifier = Modifier.fillMaxSize()
-            )
-          }
-
-          Spacer(modifier = Modifier.width(14.dp))
-
-          Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              val (typeFlag, typeName, typeColor) = when (currentManga.comicType) {
-                "MANHWA" -> Triple("🇰🇷", "MANHWA", NeonViolet)
-                "MANHUA" -> Triple("🇨🇳", "DONGHUA / MANHUA", EmeraldGreen)
-                else -> Triple("🇯🇵", "MANGA", CookieGold)
-              }
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(4.dp))
-                  .background(typeColor)
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                Text(
-                  text = "$typeFlag $typeName",
-                  color = Color.Black,
-                  fontSize = 9.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
-              Spacer(modifier = Modifier.width(6.dp))
-              if (currentManga.sourceName != "LOCAL") {
-                Box(
-                  modifier = Modifier
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(ElectricCyan.copy(alpha = 0.25f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                  Text(
-                    text = currentManga.sourceName,
-                    color = ElectricCyan,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black
-                  )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-              }
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(4.dp))
-                  .background(Color.White.copy(alpha = 0.2f))
-                  .padding(horizontal = 6.dp, vertical = 2.dp)
-              ) {
-                Text(
-                  text = currentManga.status.uppercase(),
-                  color = Color.White,
-                  fontSize = 9.sp,
-                  fontWeight = FontWeight.Bold
-                )
-              }
+            Box(
+              modifier = Modifier
+                .width(96.dp)
+                .aspectRatio(0.68f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            ) {
+              MangaCoverImage(
+                coverUrl = currentManga.coverUrl,
+                coverDrawableName = currentManga.coverDrawableName,
+                contentDescription = currentManga.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+              )
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.width(16.dp))
 
-            Text(
-              text = currentManga.title,
-              style = MaterialTheme.typography.titleMedium,
-              fontWeight = FontWeight.Bold,
-              color = MaterialTheme.colorScheme.onBackground,
-              maxLines = 2,
-              overflow = TextOverflow.Ellipsis
-            )
-
-            Text(
-              text = currentManga.altTitle,
-              style = MaterialTheme.typography.bodySmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-              Icon(Icons.Default.Star, contentDescription = null, tint = CookieGold, modifier = Modifier.size(14.dp))
-              Spacer(modifier = Modifier.width(3.dp))
+            Column(modifier = Modifier.weight(1f)) {
               Text(
-                text = "${currentManga.rating}★",
-                color = CookieGold,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold
+                text = currentManga.title,
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
               )
-              Spacer(modifier = Modifier.width(8.dp))
+
+              if (currentManga.altTitle.isNotBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                  text = currentManga.altTitle,
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
+
+              Spacer(modifier = Modifier.height(8.dp))
+
+              val meta = buildString {
+                append(KuroFilterCatalog.formatLabel(currentManga.comicType))
+                if (currentManga.status.isNotBlank()) {
+                  append(" · ")
+                  append(currentManga.status.lowercase(Locale.US).replaceFirstChar { it.uppercase() })
+                }
+                if (currentManga.rating > 0f) {
+                  append(" · ★ ")
+                  append(String.format(Locale.US, "%.1f", currentManga.rating))
+                }
+              }
               Text(
-                text = "• ${currentManga.views} views",
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp
+                text = meta,
+                style = MaterialTheme.typography.labelMedium,
+                color = TextMutedDark,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
               )
+
+              val authorClean = currentManga.author.takeIf { it.isNotBlank() && !it.equals("Author", true) }
+              if (authorClean != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                  text = authorClean,
+                  style = MaterialTheme.typography.labelSmall,
+                  color = TextMutedDark,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+              }
             }
           }
         }
       }
-    }
 
-    // Action CTA Bar: Primary Read Button & Status Selector
-    item {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
+      // Primary action row
+      item(key = "details_cta") {
         val nextChNum = currentManga.lastReadChapterNum?.toInt() ?: 1
         val isStarted = currentManga.lastReadChapterNum != null
-
-        Button(
-          onClick = {
-            onOpenReader(currentManga.id, currentManga.lastReadChapterId)
-          },
-          colors = ButtonDefaults.buttonColors(
-            containerColor = CookieGold,
-            contentColor = Color.Black
-          ),
-          shape = RoundedCornerShape(14.dp),
-          modifier = Modifier
-            .weight(1f)
-            .height(46.dp)
-            .testTag("details_read_cta_button")
-        ) {
-          Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
-          Spacer(modifier = Modifier.width(6.dp))
-          Text(
-            text = if (isStarted) "Resume Ch. $nextChNum" else "Start Ch. 1",
-            fontWeight = FontWeight.Bold,
-            fontSize = 14.sp
-          )
+        val statusLabel = ReadingStatus.fromString(currentManga.readingStatus).let {
+          if (it == ReadingStatus.NONE) "Add status" else it.label
         }
 
-        // Reading status button
-        Box {
-          OutlinedButton(
-            onClick = { showStatusMenu = true },
-            shape = RoundedCornerShape(14.dp),
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+          horizontalArrangement = Arrangement.spacedBy(10.dp),
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Button(
+            onClick = { onOpenReader(currentManga.id, currentManga.lastReadChapterId) },
+            colors = ButtonDefaults.buttonColors(
+              containerColor = MaterialTheme.colorScheme.primaryContainer,
+              contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+            ),
+            shape = RoundedCornerShape(12.dp),
             modifier = Modifier
-              .height(46.dp)
-              .testTag("details_status_dropdown_button")
+              .weight(1f)
+              .heightIn(min = 48.dp)
+              .testTag("details_read_cta_button")
           ) {
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = currentManga.readingStatus.replace("_", " "),
-              fontSize = 12.sp,
+              text = if (isStarted) "Resume Ch. $nextChNum" else "Start Ch. 1",
+              style = MaterialTheme.typography.labelLarge,
               fontWeight = FontWeight.SemiBold
             )
           }
 
-          DropdownMenu(
-            expanded = showStatusMenu,
-            onDismissRequest = { showStatusMenu = false }
-          ) {
-            for (status in ReadingStatus.entries) {
-              DropdownMenuItem(
-                text = { Text(status.label) },
-                onClick = {
-                  viewModel.updateReadingStatus(currentManga.id, status.name)
-                  showStatusMenu = false
-                }
+          Box {
+            OutlinedButton(
+              onClick = { showStatusMenu = true },
+              shape = RoundedCornerShape(12.dp),
+              border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+              colors = ButtonDefaults.outlinedButtonColors(
+                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+              ),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("details_status_dropdown_button")
+            ) {
+              Text(
+                text = statusLabel,
+                style = MaterialTheme.typography.labelLarge
               )
+              Spacer(modifier = Modifier.width(2.dp))
+              Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+              )
+            }
+
+            DropdownMenu(
+              expanded = showStatusMenu,
+              onDismissRequest = { showStatusMenu = false },
+              containerColor = MaterialTheme.colorScheme.surface
+            ) {
+              for (status in ReadingStatus.entries) {
+                DropdownMenuItem(
+                  text = { Text(status.label, style = MaterialTheme.typography.bodySmall) },
+                  onClick = {
+                    viewModel.updateReadingStatus(currentManga.id, status.name)
+                    showStatusMenu = false
+                  }
+                )
+              }
             }
           }
         }
       }
-    }
 
-    // Per-Comic Server / Source Switcher
-    if (currentManga.sourceName != "LOCAL") {
-      item {
-        val availableServers = listOf(
-          OnlineSource.ASURA,
-          OnlineSource.MANGAMELON,
-          OnlineSource.WEEBCENTRAL,
-          OnlineSource.MANGAPILL,
-          OnlineSource.MANGADEX
-        )
-        Card(
+      // Borderless Synopsis section directly on canvas
+      item(key = "details_synopsis") {
+        Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .testTag("details_server_switcher_card"),
-          colors = CardDefaults.cardColors(containerColor = CookieSurfaceVariantDark)
+            .padding(horizontal = 18.dp, vertical = 10.dp)
+            .animateContentSize()
         ) {
-          Column(modifier = Modifier.padding(12.dp)) {
-            Row(
-              modifier = Modifier.fillMaxWidth(),
-              horizontalArrangement = Arrangement.SpaceBetween,
-              verticalAlignment = Alignment.CenterVertically
-            ) {
-              Column(modifier = Modifier.weight(1f)) {
-                Text(
-                  text = "Source Server: ${OnlineSource.fromCode(currentManga.sourceName).let { if (it == OnlineSource.ALL) currentManga.sourceName else "${it.badge} ${it.displayName}" }}",
-                  style = MaterialTheme.typography.titleSmall,
-                  fontWeight = FontWeight.Bold,
-                  color = Color.White
-                )
-                Text(
-                  text = "Switch server anytime if chapters or pages fail to load",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = Color.White.copy(alpha = 0.7f)
-                )
-              }
-              if (isSwitchingServer) {
-                CircularProgressIndicator(
-                  modifier = Modifier.size(18.dp),
-                  strokeWidth = 2.dp,
-                  color = CookieGold
-                )
-              }
-            }
+          Text(
+            text = currentManga.synopsis.ifBlank { "No synopsis available." },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            lineHeight = 21.sp,
+            maxLines = if (synopsisExpanded) Int.MAX_VALUE else 3,
+            overflow = TextOverflow.Ellipsis
+          )
+          if (currentManga.synopsis.length > 130) {
+            Text(
+              text = if (synopsisExpanded) "Show less" else "Read more",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.primary,
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .clickable { synopsisExpanded = !synopsisExpanded }
+                .padding(vertical = 4.dp)
+            )
+          }
+          if (currentManga.genres.isNotBlank()) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              text = currentManga.genres.replace(",", " ·").replace("  ", " "),
+              style = MaterialTheme.typography.labelSmall,
+              color = TextMutedDark,
+              maxLines = 2,
+              overflow = TextOverflow.Ellipsis
+            )
+          }
+        }
+        HorizontalDivider(
+          color = MaterialTheme.colorScheme.outlineVariant,
+          thickness = 0.5.dp,
+          modifier = Modifier.padding(horizontal = 18.dp)
+        )
+      }
 
-            Spacer(modifier = Modifier.height(8.dp))
+      // Compact single-row Source Server dropdown (replaces chunky multi-chip card)
+      if (currentManga.sourceName != "LOCAL") {
+        item(key = "details_server_dropdown") {
+          val availableServers = listOf(
+            OnlineSource.ASURA,
+            OnlineSource.MANGAMELON,
+            OnlineSource.WEEBCENTRAL,
+            OnlineSource.MANGAPILL,
+            OnlineSource.MANGADEX
+          )
+          val activeSourceLabel = OnlineSource.fromCode(currentManga.sourceName).let {
+            if (it == OnlineSource.ALL) currentManga.sourceName else it.displayName
+          }
 
-            LazyRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-              items(availableServers) { server ->
-                GenreChip(
-                  label = "${server.badge} ${server.displayName}",
-                  isSelected = currentManga.sourceName.equals(server.code, ignoreCase = true),
-                  onClick = {
-                    if (!isSwitchingServer && !currentManga.sourceName.equals(server.code, ignoreCase = true)) {
-                      viewModel.switchMangaServer(currentManga.id, server)
-                    }
-                  },
-                  modifier = Modifier.testTag("server_switch_${server.code.lowercase()}")
+          Column(modifier = Modifier.fillMaxWidth()) {
+            Box(modifier = Modifier.fillMaxWidth()) {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 50.dp)
+                  .clickable(enabled = !isSwitchingServer) { showServerMenu = true }
+                  .padding(horizontal = 18.dp, vertical = 10.dp)
+                  .testTag("details_server_switcher_card"),
+                verticalAlignment = Alignment.CenterVertically
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.Dns,
+                  contentDescription = null,
+                  tint = TextMutedDark,
+                  modifier = Modifier.size(18.dp)
                 )
+                Spacer(modifier = Modifier.width(12.dp))
+                Text(
+                  text = "Source",
+                  style = MaterialTheme.typography.bodyMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.weight(1f)
+                )
+                if (isSwitchingServer) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(15.dp),
+                    strokeWidth = 1.75.dp,
+                    color = MaterialTheme.colorScheme.primary
+                  )
+                } else {
+                  Text(
+                    text = activeSourceLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    fontWeight = FontWeight.Medium
+                  )
+                  Spacer(modifier = Modifier.width(4.dp))
+                  Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Switch source server",
+                    tint = TextMutedDark,
+                    modifier = Modifier.size(18.dp)
+                  )
+                }
+              }
+
+              DropdownMenu(
+                expanded = showServerMenu,
+                onDismissRequest = { showServerMenu = false },
+                containerColor = MaterialTheme.colorScheme.surface
+              ) {
+                availableServers.forEach { server ->
+                  val isCurrent = currentManga.sourceName.equals(server.code, ignoreCase = true)
+                  DropdownMenuItem(
+                    text = {
+                      Text(
+                        text = server.displayName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                      )
+                    },
+                    trailingIcon = if (isCurrent) {
+                      {
+                        Icon(
+                          imageVector = Icons.Rounded.Check,
+                          contentDescription = null,
+                          tint = MaterialTheme.colorScheme.primary,
+                          modifier = Modifier.size(16.dp)
+                        )
+                      }
+                    } else null,
+                    onClick = {
+                      showServerMenu = false
+                      if (!isCurrent && !isSwitchingServer) {
+                        viewModel.switchMangaServer(currentManga.id, server)
+                      }
+                    },
+                    modifier = Modifier.testTag("server_switch_${server.code.lowercase()}")
+                  )
+                }
               }
             }
 
             if (!detailsStatusMessage.isNullOrBlank()) {
-              Spacer(modifier = Modifier.height(8.dp))
               Row(
                 modifier = Modifier
                   .fillMaxWidth()
-                  .clip(RoundedCornerShape(8.dp))
-                  .background(Color.Black.copy(alpha = 0.35f))
-                  .padding(horizontal = 10.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                  .padding(start = 18.dp, end = 10.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
               ) {
                 Text(
                   text = detailsStatusMessage ?: "",
                   style = MaterialTheme.typography.labelSmall,
-                  color = CookieGold,
+                  color = MaterialTheme.colorScheme.primary,
                   modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = { viewModel.clearDetailsStatusMessage() }) {
+                  Text(
+                    text = "Dismiss",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMutedDark
+                  )
+                }
+              }
+            }
+
+            HorizontalDivider(
+              color = MaterialTheme.colorScheme.outlineVariant,
+              thickness = 0.5.dp,
+              modifier = Modifier.padding(horizontal = 18.dp)
+            )
+          }
+        }
+      }
+
+      // Chapters header
+      item(key = "details_chapters_header") {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 18.dp, end = 8.dp, top = 16.dp, bottom = 4.dp),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+              text = "Chapters",
+              style = MaterialTheme.typography.titleMedium,
+              color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+              text = "${chapters.size}",
+              style = MaterialTheme.typography.labelMedium,
+              color = TextMutedDark
+            )
+          }
+
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            if (currentManga.sourceName != "LOCAL") {
+              IconButton(
+                onClick = { viewModel.refreshChaptersForSelected() },
+                enabled = !isLoadingChapters,
+                modifier = Modifier.testTag("refresh_chapters_button")
+              ) {
+                if (isLoadingChapters) {
+                  CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 1.75.dp,
+                    color = MaterialTheme.colorScheme.primary
+                  )
+                } else {
+                  Icon(
+                    imageVector = Icons.Outlined.Refresh,
+                    contentDescription = "Refresh chapters",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(19.dp)
+                  )
+                }
+              }
+            }
+            if (chapters.isNotEmpty()) {
+              TextButton(
+                onClick = { viewModel.downloadAllChapters(currentManga.id) },
+                modifier = Modifier.testTag("download_all_button")
+              ) {
+                Icon(
+                  imageVector = Icons.Outlined.CloudDownload,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
-                  text = "Dismiss",
-                  style = MaterialTheme.typography.labelSmall,
-                  fontWeight = FontWeight.Bold,
-                  color = Color.White.copy(alpha = 0.8f),
-                  modifier = Modifier
-                    .clickable { viewModel.clearDetailsStatusMessage() }
-                    .padding(start = 8.dp)
+                  text = "Save all",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
               }
             }
           }
         }
       }
-    }
 
-    // Synopsis Card
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp)
-          .clip(RoundedCornerShape(14.dp))
-          .animateContentSize(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-      ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-          Text(
-            text = "Story Synopsis",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = currentManga.synopsis,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = if (synopsisExpanded) Int.MAX_VALUE else 3,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 18.sp
-          )
-          Spacer(modifier = Modifier.height(4.dp))
-          Text(
-            text = if (synopsisExpanded) "Show Less" else "Read More",
-            color = CookieGold,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.clickable { synopsisExpanded = !synopsisExpanded }
-          )
-
-          Spacer(modifier = Modifier.height(10.dp))
-
-          // Author / Artist info
+      if (isLoadingChapters && chapters.isEmpty()) {
+        item(key = "chapters_loading") {
           Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(vertical = 36.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
           ) {
-            Text(
-              text = "Author: ${currentManga.author}",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Text(
-              text = "Art: ${currentManga.artist}",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-          }
-        }
-      }
-    }
-
-    // Chapters Header & Batch Download + Refresh
-    item {
-      Spacer(modifier = Modifier.height(10.dp))
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Column(modifier = Modifier.weight(1f)) {
-          Text(
-            text = "Chapters (${chapters.size})",
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground
-          )
-          Text(
-            text = "Tap to read in immersive Webtoon/Manga mode",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-        }
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          if (currentManga.sourceName != "LOCAL") {
-            IconButton(
-              onClick = { viewModel.refreshChaptersForSelected() },
-              enabled = !isLoadingChapters,
-              modifier = Modifier.testTag("refresh_chapters_button")
-            ) {
-              Icon(
-                imageVector = Icons.Default.Refresh,
-                contentDescription = "Refresh Chapters",
-                tint = CookieGold
-              )
-            }
-          }
-
-          Button(
-            onClick = { viewModel.downloadAllChapters(currentManga.id) },
-            colors = ButtonDefaults.buttonColors(
-              containerColor = CookieSurfaceVariantDark,
-              contentColor = EmeraldGreen
-            ),
-            shape = RoundedCornerShape(12.dp),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-            modifier = Modifier.testTag("download_all_button")
-          ) {
-            Icon(Icons.Default.CloudDownload, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("Download All", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-          }
-        }
-      }
-    }
-
-    // Loading or Empty chapters state for online websites
-    if (isLoadingChapters && chapters.isEmpty()) {
-      item {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(24.dp),
-          contentAlignment = Alignment.Center
-        ) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
             CircularProgressIndicator(
-              modifier = Modifier.size(20.dp),
-              strokeWidth = 2.dp,
-              color = CookieGold
+              modifier = Modifier.size(18.dp),
+              strokeWidth = 1.75.dp,
+              color = MaterialTheme.colorScheme.primary
             )
             Spacer(modifier = Modifier.width(10.dp))
             Text(
-              text = "Fetching chapters from ${currentManga.sourceName}...",
+              text = "Loading chapters…",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
           }
         }
-      }
-    } else if (!isLoadingChapters && chapters.isEmpty() && currentManga.sourceName != "LOCAL") {
-      item {
-        Card(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-          colors = CardDefaults.cardColors(containerColor = CookieSurfaceVariantDark),
-          shape = RoundedCornerShape(14.dp)
-        ) {
+      } else if (!isLoadingChapters && chapters.isEmpty() && currentManga.sourceName != "LOCAL") {
+        item(key = "chapters_empty") {
           Column(
-            modifier = Modifier.padding(16.dp),
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally
           ) {
             Text(
-              text = "No chapters loaded yet from ${currentManga.sourceName}",
+              text = "No chapters loaded yet",
               style = MaterialTheme.typography.titleSmall,
-              fontWeight = FontWeight.Bold,
-              color = Color.White
+              color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(6.dp))
             Text(
-              text = "Tap below to fetch the full chapter list dynamically inside KuroManga.",
+              text = "Try refreshing or pick another source above.",
               style = MaterialTheme.typography.bodySmall,
-              color = Color.White.copy(alpha = 0.75f)
+              color = TextMutedDark
             )
-            Spacer(modifier = Modifier.height(10.dp))
-            Button(
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedButton(
               onClick = { viewModel.refreshChaptersForSelected() },
-              colors = ButtonDefaults.buttonColors(containerColor = CookieGold, contentColor = Color.Black),
               shape = RoundedCornerShape(12.dp),
-              modifier = Modifier.testTag("details_retry_chapters_button")
+              border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("details_retry_chapters_button")
             ) {
-              Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Fetch All Chapters", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+              Text(
+                text = "Fetch chapters",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary
+              )
             }
           }
         }
       }
-    }
 
-    // Chapter List Items
-    items(chapters) { chapter ->
-      ChapterListItem(
-        chapter = chapter,
-        onReadClick = { onOpenReader(currentManga.id, chapter.id) },
-        onDownloadClick = {
-          if (chapter.isDownloaded) {
-            viewModel.removeDownload(chapter.id, currentManga.id)
-          } else {
-            viewModel.downloadChapter(chapter.id, currentManga.id)
+      // Flat hairline-divided chapter rows
+      itemsIndexed(
+        items = chapters,
+        key = { _, ch -> ch.id }
+      ) { index, chapter ->
+        ChapterListRow(
+          chapter = chapter,
+          onReadClick = { onOpenReader(currentManga.id, chapter.id) },
+          onDownloadClick = {
+            if (chapter.isDownloaded) {
+              viewModel.removeDownload(chapter.id, currentManga.id)
+            } else {
+              viewModel.downloadChapter(chapter.id, currentManga.id)
+            }
           }
+        )
+        if (index < chapters.lastIndex) {
+          HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = 18.dp)
+          )
         }
-      )
+      }
     }
   }
 }
 
 @Composable
-private fun ChapterListItem(
+private fun ChapterListRow(
   chapter: ChapterEntity,
   onReadClick: () -> Unit,
   onDownloadClick: () -> Unit
 ) {
-  Card(
+  Row(
     modifier = Modifier
       .fillMaxWidth()
-      .padding(horizontal = 16.dp, vertical = 3.dp)
-      .clip(RoundedCornerShape(10.dp))
-      .clickable { onReadClick() }
+      .clickable(onClick = onReadClick)
+      .padding(start = 18.dp, end = 8.dp, top = 11.dp, bottom = 11.dp)
       .testTag("chapter_item_${chapter.id}"),
-    colors = CardDefaults.cardColors(
-      containerColor = if (chapter.isRead) MaterialTheme.colorScheme.surface.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface
-    )
+    verticalAlignment = Alignment.CenterVertically
   ) {
-    Row(
-      modifier = Modifier
-        .fillMaxWidth()
-        .padding(horizontal = 12.dp, vertical = 10.dp),
-      horizontalArrangement = Arrangement.SpaceBetween,
-      verticalAlignment = Alignment.CenterVertically
-    ) {
-      Row(
-        modifier = Modifier.weight(1f),
-        verticalAlignment = Alignment.CenterVertically
-      ) {
+    Column(modifier = Modifier.weight(1f)) {
+      Row(verticalAlignment = Alignment.CenterVertically) {
         if (chapter.isRead) {
           Icon(
-            imageVector = Icons.Default.CheckCircle,
+            imageVector = Icons.Rounded.CheckCircle,
             contentDescription = "Read",
-            tint = CookieGold,
-            modifier = Modifier.size(16.dp)
+            tint = TextMutedDark,
+            modifier = Modifier.size(14.dp)
           )
-          Spacer(modifier = Modifier.width(8.dp))
+          Spacer(modifier = Modifier.width(6.dp))
         }
-
-        Column {
-          Text(
-            text = chapter.title,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = if (chapter.isRead) FontWeight.Normal else FontWeight.SemiBold,
-            color = if (chapter.isRead) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-          )
-          Text(
-            text = if (chapter.pageCount > 0) "${chapter.pageCount} pages • ${chapter.releaseDate}" else chapter.releaseDate,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-          )
-        }
+        Text(
+          text = chapter.title,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = if (chapter.isRead) FontWeight.Normal else FontWeight.Medium,
+          color = if (chapter.isRead) TextMutedDark else MaterialTheme.colorScheme.onBackground,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
       }
 
-      // Download Action / Status
-      IconButton(
-        onClick = onDownloadClick,
-        modifier = Modifier.testTag("download_chapter_${chapter.id}")
-      ) {
-        when {
-          chapter.isDownloaded -> {
-            Icon(
-              imageVector = Icons.Default.DownloadDone,
-              contentDescription = "Downloaded",
-              tint = EmeraldGreen,
-              modifier = Modifier.size(20.dp)
-            )
-          }
-          chapter.downloadProgress > 0f && chapter.downloadProgress < 1f -> {
-            CircularProgressIndicator(
-              progress = { chapter.downloadProgress },
-              modifier = Modifier.size(18.dp),
-              strokeWidth = 2.dp,
-              color = EmeraldGreen
-            )
-          }
-          else -> {
-            Icon(
-              imageVector = Icons.Default.Download,
-              contentDescription = "Download",
-              tint = MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(20.dp)
-            )
-          }
+      val subtitle = buildString {
+        if (chapter.releaseDate.isNotBlank()) append(chapter.releaseDate)
+        if (!chapter.isRead && chapter.readProgressPage > 1) {
+          if (isNotEmpty()) append(" · ")
+          append("Page ${chapter.readProgressPage}")
+        } else if (chapter.pageCount > 0) {
+          if (isNotEmpty()) append(" · ")
+          append("${chapter.pageCount} pages")
+        }
+      }
+      if (subtitle.isNotBlank()) {
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+          text = subtitle,
+          style = MaterialTheme.typography.labelSmall,
+          color = if (!chapter.isRead && chapter.readProgressPage > 1) {
+            MaterialTheme.colorScheme.primary
+          } else {
+            TextMutedDark
+          },
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis
+        )
+      }
+    }
+
+    IconButton(
+      onClick = onDownloadClick,
+      modifier = Modifier.testTag("download_chapter_${chapter.id}")
+    ) {
+      when {
+        chapter.isDownloaded -> {
+          Icon(
+            imageVector = Icons.Rounded.DownloadDone,
+            contentDescription = "Downloaded",
+            tint = EmeraldGreen,
+            modifier = Modifier.size(19.dp)
+          )
+        }
+        chapter.downloadProgress > 0f && chapter.downloadProgress < 1f -> {
+          CircularProgressIndicator(
+            progress = { chapter.downloadProgress },
+            modifier = Modifier.size(17.dp),
+            strokeWidth = 1.75.dp,
+            color = EmeraldGreen
+          )
+        }
+        else -> {
+          Icon(
+            imageVector = Icons.Outlined.Download,
+            contentDescription = "Download chapter",
+            tint = TextMutedDark,
+            modifier = Modifier.size(19.dp)
+          )
         }
       }
     }

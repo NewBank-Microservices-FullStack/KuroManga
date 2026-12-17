@@ -225,28 +225,44 @@ class OnlineMangaService(appContext: Context? = null) {
       val pillUpd = pillDef.await()
       val aliasMetaList = aliasMetaDef.await()
 
-      // Sequential behind-surface Chromium rescue for any empty primary source (streaming each result right away)
-      val allowRescue = page == 1 || trimmedQuery.isNotBlank()
+      // Sequential behind-surface Chromium rescue: skip on cold empty-query startup when fast HTTP
+      // already returned titles (so Chromium isn't launched unnecessarily at boot). Picking a specific
+      // source, searching, tapping Refresh, or receiving 0 fast results still runs headless rescue.
+      val anyFastLoaded = asuraUpd.mangas.isNotEmpty() ||
+        melonUpd.mangas.isNotEmpty() ||
+        dexUpd.mangas.isNotEmpty() ||
+        weebUpd.mangas.isNotEmpty() ||
+        pillUpd.mangas.isNotEmpty()
+      val allowRescue = trimmedQuery.isNotBlank() || forceRetry || !anyFastLoaded
+      var rescueForceRetry = forceRetry
+      fun canRunHeadless(): Boolean = allowRescue && (rescueForceRetry || headlessScraper?.isInCooldown() != true)
+
       if (asuraUpd.mangas.isEmpty()) {
-        if (allowRescue) {
+        if (canRunHeadless()) {
+          val retryFlag = rescueForceRetry
+          rescueForceRetry = false
           asuraUpd = runCatching {
-            fetchAsuraCatalogDetailed(page, trimmedQuery, allowHeadless = true, forceRetry = forceRetry)
+            fetchAsuraCatalogDetailed(page, trimmedQuery, allowHeadless = true, forceRetry = retryFlag)
           }.getOrDefault(asuraUpd)
         }
         emitUpdate(asuraUpd)
       }
       if (melonUpd.mangas.isEmpty()) {
-        if (allowRescue) {
+        if (canRunHeadless()) {
+          val retryFlag = rescueForceRetry
+          rescueForceRetry = false
           melonUpd = runCatching {
-            fetchMangaMelonCatalogDetailed(page, trimmedQuery, allowHeadless = true, forceRetry = forceRetry)
+            fetchMangaMelonCatalogDetailed(page, trimmedQuery, allowHeadless = true, forceRetry = retryFlag)
           }.getOrDefault(melonUpd)
         }
         emitUpdate(melonUpd)
       }
       if (dexUpd.mangas.isEmpty()) {
-        if (allowRescue) {
+        if (canRunHeadless()) {
+          val retryFlag = rescueForceRetry
+          rescueForceRetry = false
           dexUpd = runCatching {
-            fetchMangaDexCatalogDetailed(page, trimmedQuery, comicType, allowHeadless = true, forceRetry = forceRetry)
+            fetchMangaDexCatalogDetailed(page, trimmedQuery, comicType, allowHeadless = true, forceRetry = retryFlag)
           }.getOrDefault(dexUpd)
         }
         emitUpdate(dexUpd)
@@ -255,9 +271,11 @@ class OnlineMangaService(appContext: Context? = null) {
       if (trimmedQuery.isNotBlank() && weebUpd.mangas.isEmpty()) {
         val currentMatches = (asuraUpd.mangas + melonUpd.mangas + pillUpd.mangas + dexUpd.mangas)
           .count { matchesSearchQuery(it, trimmedQuery) }
-        if (currentMatches < 2) {
+        if (currentMatches < 2 && canRunHeadless()) {
+          val retryFlag = rescueForceRetry
+          rescueForceRetry = false
           weebUpd = runCatching {
-            fetchWeebCentralCatalogDetailed(page, trimmedQuery, allowHeadless = true, forceRetry = forceRetry)
+            fetchWeebCentralCatalogDetailed(page, trimmedQuery, allowHeadless = true, forceRetry = retryFlag)
           }.getOrDefault(weebUpd)
         }
         emitUpdate(weebUpd)
@@ -269,7 +287,8 @@ class OnlineMangaService(appContext: Context? = null) {
         val topAlias = candidateAliases.firstOrNull()
         if (topAlias != null) {
           if (asuraUpd.mangas.none { matchesSearchQuery(it, trimmedQuery) } &&
-            asuraUpd.diagnostic.state != SourceFetchState.NEEDS_VERIFICATION
+            asuraUpd.diagnostic.state != SourceFetchState.NEEDS_VERIFICATION &&
+            headlessScraper?.isInCooldown() != true
           ) {
             val extra = runCatching {
               fetchAsuraCatalogDetailed(1, topAlias, allowHeadless = true, forceRetry = false)
@@ -287,7 +306,8 @@ class OnlineMangaService(appContext: Context? = null) {
             }
           }
           if (melonUpd.mangas.none { matchesSearchQuery(it, trimmedQuery) } &&
-            melonUpd.diagnostic.state != SourceFetchState.NEEDS_VERIFICATION
+            melonUpd.diagnostic.state != SourceFetchState.NEEDS_VERIFICATION &&
+            headlessScraper?.isInCooldown() != true
           ) {
             val extra = runCatching {
               fetchMangaMelonCatalogDetailed(1, topAlias, allowHeadless = true, forceRetry = false)
