@@ -1,11 +1,18 @@
 package com.example.ui.screens
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.Build
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -18,8 +25,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -28,7 +37,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.PlayArrow
@@ -46,8 +54,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -57,13 +67,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ChapterEntity
 import com.example.data.local.MangaEntity
@@ -71,6 +90,8 @@ import com.example.data.model.OnlineSource
 import com.example.data.model.PageTransitionStyle
 import com.example.data.model.ReaderBackground
 import com.example.data.model.ReaderMode
+import com.example.data.model.ReaderProgressHelper
+import com.example.data.model.ReaderSeekRequest
 import com.example.data.model.TargetLanguage
 import com.example.ui.MangaViewModel
 import com.example.ui.components.GenreChip
@@ -79,6 +100,8 @@ import com.example.ui.screens.reader.MangaPanelItem
 import com.example.ui.screens.reader.ReaderBottomBar
 import com.example.ui.screens.reader.ReaderSettingsSheetContent
 import com.example.ui.screens.reader.ReaderTopBar
+import com.example.ui.screens.reader.VoiceCaptionMiniPlayer
+import com.example.ui.screens.reader.VoiceReaderSettingsSheetContent
 import com.example.ui.screens.reader.smoothPageTransition
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceVariantDark
@@ -87,7 +110,14 @@ import com.example.ui.theme.ReaderAmoledBg
 import com.example.ui.theme.ReaderLightBg
 import com.example.ui.theme.ReaderSepiaBg
 import com.example.ui.theme.ReaderSlateBg
+import com.example.voice.AndroidTtsManager
+import com.example.voice.DialogueSourceMode
+import com.example.voice.FreeVoiceProviders
+import com.example.voice.VoiceEngineMode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -101,6 +131,8 @@ fun ReaderScreen(
   val manga by viewModel.selectedManga.collectAsStateWithLifecycle()
   val chapter by viewModel.currentReaderChapter.collectAsStateWithLifecycle()
   val currentPage by viewModel.readerCurrentPage.collectAsStateWithLifecycle()
+  val readerOpenToken by viewModel.readerOpenToken.collectAsStateWithLifecycle()
+  val seekRequest by viewModel.readerSeekRequest.collectAsStateWithLifecycle()
   val readerMode by viewModel.readerMode.collectAsStateWithLifecycle()
   val readerBg by viewModel.readerBackground.collectAsStateWithLifecycle()
   val brightness by viewModel.readerBrightness.collectAsStateWithLifecycle()
@@ -110,28 +142,83 @@ fun ReaderScreen(
   val activePageUrls by viewModel.activeChapterPages.collectAsStateWithLifecycle()
   val isLoadingPages by viewModel.isLoadingPages.collectAsStateWithLifecycle()
   val isLoadingChapters by viewModel.isLoadingChapters.collectAsStateWithLifecycle()
+  val isResolvingTarget by viewModel.isResolvingReaderTarget.collectAsStateWithLifecycle()
   val readerPageError by viewModel.readerPageError.collectAsStateWithLifecycle()
   val readerStatusMessage by viewModel.readerStatusMessage.collectAsStateWithLifecycle()
   val isSwitchingServer by viewModel.isSwitchingServer.collectAsStateWithLifecycle()
+  val voiceState by viewModel.voiceReaderState.collectAsStateWithLifecycle()
 
   var showControls by remember { mutableStateOf(true) }
   var showSettingsSheet by remember { mutableStateOf(false) }
+  var showVoiceSheet by remember { mutableStateOf(false) }
 
-  if (manga == null || chapter == null) {
+  val context = LocalContext.current
+
+  val isContentMissing = manga == null || chapter == null || isResolvingTarget
+  val barsVisible = showControls || showSettingsSheet || showVoiceSheet || isContentMissing
+
+  ImmersiveSystemBarsEffect(
+    barsVisible = barsVisible,
+    isLightBackground = readerBg == ReaderBackground.LIGHT
+  )
+
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, showVoiceSheet) {
+    if (!showVoiceSheet) {
+      onDispose { }
+    } else {
+      val observer = LifecycleEventObserver { _, event ->
+        if (event == Lifecycle.Event.ON_RESUME) {
+          viewModel.voiceRefreshEngines()
+        }
+      }
+      lifecycleOwner.lifecycle.addObserver(observer)
+      onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+  }
+
+  DisposableEffect(Unit) {
+    onDispose {
+      viewModel.onReaderExit()
+    }
+  }
+
+  if (isContentMissing) {
+    val stillLoading = isResolvingTarget || isLoadingChapters || manga == null
     Box(
       modifier = modifier
         .fillMaxSize()
-        .background(ReaderAmoledBg),
+        .background(ReaderAmoledBg)
+        .padding(24.dp),
       contentAlignment = Alignment.Center
     ) {
       Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        CircularProgressIndicator(color = CookieGold, strokeWidth = 3.dp)
-        Spacer(modifier = Modifier.height(12.dp))
-        Text(
-          text = "Opening KuroManga reader...",
-          color = Color.White.copy(alpha = 0.8f),
-          fontSize = 13.sp
-        )
+        if (stillLoading) {
+          CircularProgressIndicator(color = CookieGold, strokeWidth = 3.dp)
+          Spacer(modifier = Modifier.height(12.dp))
+          Text(
+            text = "Opening KuroManga reader...",
+            color = Color.White.copy(alpha = 0.8f),
+            fontSize = 13.sp
+          )
+        } else {
+          Text(
+            text = "No chapters found for this title yet.",
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center
+          )
+          Spacer(modifier = Modifier.height(12.dp))
+          Button(
+            onClick = onBack,
+            colors = ButtonDefaults.buttonColors(containerColor = CookieGold, contentColor = Color.Black),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.testTag("reader_empty_back_button")
+          ) {
+            Text("Go Back", fontWeight = FontWeight.Bold)
+          }
+        }
       }
     }
     return
@@ -139,8 +226,29 @@ fun ReaderScreen(
 
   val currentManga = manga!!
   val currentChapter = chapter!!
-  val isOnlineChapter = !currentChapter.sourceUrl.isNullOrBlank() || !currentChapter.pageUrlsJson.isNullOrBlank()
-  val effectiveTotalPages = if (activePageUrls.isNotEmpty()) activePageUrls.size else currentChapter.pageCount.coerceAtLeast(1)
+  val hasExternalOrLocalPages = !currentChapter.sourceUrl.isNullOrBlank() ||
+    !currentChapter.pageUrlsJson.isNullOrBlank() ||
+    currentChapter.isDownloaded
+  val effectiveTotalPages = if (activePageUrls.isNotEmpty()) {
+    activePageUrls.size
+  } else {
+    currentChapter.pageCount.coerceAtLeast(1)
+  }
+  val arePagesReady = !isLoadingChapters &&
+    !isResolvingTarget &&
+    (!hasExternalOrLocalPages || (!isLoadingPages && activePageUrls.isNotEmpty()))
+
+  // Auto-hide controls & system bars shortly after chapter content becomes ready
+  var hasAutoHiddenOnce by remember(currentChapter.id, readerOpenToken) { mutableStateOf(false) }
+  LaunchedEffect(arePagesReady, currentChapter.id, readerOpenToken) {
+    if (arePagesReady && !hasAutoHiddenOnce) {
+      delay(2500L)
+      hasAutoHiddenOnce = true
+      if (!showSettingsSheet && !showVoiceSheet) {
+        showControls = false
+      }
+    }
+  }
 
   val backgroundColor = when (readerBg) {
     ReaderBackground.AMOLED_BLACK -> ReaderAmoledBg
@@ -155,6 +263,8 @@ fun ReaderScreen(
     else -> Color(0xFFF8FAFC)
   }
 
+  val restoreKey = "${currentChapter.id}:$readerOpenToken:${readerMode.name}"
+
   Box(
     modifier = modifier
       .fillMaxSize()
@@ -162,7 +272,7 @@ fun ReaderScreen(
       .testTag("reader_screen")
   ) {
     when {
-      isOnlineChapter && isLoadingPages && activePageUrls.isEmpty() -> {
+      hasExternalOrLocalPages && isLoadingPages && activePageUrls.isEmpty() -> {
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -188,7 +298,7 @@ fun ReaderScreen(
         }
       }
 
-      isOnlineChapter && !isLoadingPages && activePageUrls.isEmpty() -> {
+      hasExternalOrLocalPages && !isLoadingPages && activePageUrls.isEmpty() -> {
         Box(
           modifier = Modifier
             .fillMaxSize()
@@ -285,51 +395,68 @@ fun ReaderScreen(
           manga = currentManga,
           pageUrls = activePageUrls,
           totalPages = effectiveTotalPages,
+          restoreKey = restoreKey,
+          targetRestorePage = currentPage,
+          arePagesReady = arePagesReady,
+          seekRequest = seekRequest,
           textColor = textColor,
           isTranslationActive = isTranslationActive,
           targetLang = targetLang,
           onTapCenter = { showControls = !showControls },
+          onRestoreComplete = { restored -> viewModel.onReaderRestoreComplete(restored) },
           onPageVisible = { page -> viewModel.updateReaderPage(page) },
           onNextChapter = { viewModel.nextChapter() }
         )
       }
 
       readerMode == ReaderMode.MANGA_RTL -> {
-        HorizontalPagerReader(
-          chapter = currentChapter,
-          manga = currentManga,
-          pageUrls = activePageUrls,
-          totalPages = effectiveTotalPages,
-          reverseLayout = true,
-          initialPage = currentPage - 1,
-          transitionStyle = transitionStyle,
-          isTranslationActive = isTranslationActive,
-          targetLang = targetLang,
-          textColor = textColor,
-          onTapCenter = { showControls = !showControls },
-          onPageChanged = { page -> viewModel.updateReaderPage(page + 1) },
-          onBoundaryPrevChapter = { viewModel.prevChapter() },
-          onBoundaryNextChapter = { viewModel.nextChapter() }
-        )
+        key(currentChapter.id, readerOpenToken, "RTL") {
+          HorizontalPagerReader(
+            chapter = currentChapter,
+            manga = currentManga,
+            pageUrls = activePageUrls,
+            totalPages = effectiveTotalPages,
+            reverseLayout = true,
+            restoreKey = restoreKey,
+            targetRestorePage = currentPage,
+            arePagesReady = arePagesReady,
+            seekRequest = seekRequest,
+            transitionStyle = transitionStyle,
+            isTranslationActive = isTranslationActive,
+            targetLang = targetLang,
+            textColor = textColor,
+            onTapCenter = { showControls = !showControls },
+            onRestoreComplete = { restored -> viewModel.onReaderRestoreComplete(restored) },
+            onPageChanged = { page -> viewModel.updateReaderPage(page + 1) },
+            onBoundaryPrevChapter = { viewModel.prevChapter() },
+            onBoundaryNextChapter = { viewModel.nextChapter() }
+          )
+        }
       }
 
       readerMode == ReaderMode.COMIC_LTR -> {
-        HorizontalPagerReader(
-          chapter = currentChapter,
-          manga = currentManga,
-          pageUrls = activePageUrls,
-          totalPages = effectiveTotalPages,
-          reverseLayout = false,
-          initialPage = currentPage - 1,
-          transitionStyle = transitionStyle,
-          isTranslationActive = isTranslationActive,
-          targetLang = targetLang,
-          textColor = textColor,
-          onTapCenter = { showControls = !showControls },
-          onPageChanged = { page -> viewModel.updateReaderPage(page + 1) },
-          onBoundaryPrevChapter = { viewModel.prevChapter() },
-          onBoundaryNextChapter = { viewModel.nextChapter() }
-        )
+        key(currentChapter.id, readerOpenToken, "LTR") {
+          HorizontalPagerReader(
+            chapter = currentChapter,
+            manga = currentManga,
+            pageUrls = activePageUrls,
+            totalPages = effectiveTotalPages,
+            reverseLayout = false,
+            restoreKey = restoreKey,
+            targetRestorePage = currentPage,
+            arePagesReady = arePagesReady,
+            seekRequest = seekRequest,
+            transitionStyle = transitionStyle,
+            isTranslationActive = isTranslationActive,
+            targetLang = targetLang,
+            textColor = textColor,
+            onTapCenter = { showControls = !showControls },
+            onRestoreComplete = { restored -> viewModel.onReaderRestoreComplete(restored) },
+            onPageChanged = { page -> viewModel.updateReaderPage(page + 1) },
+            onBoundaryPrevChapter = { viewModel.prevChapter() },
+            onBoundaryNextChapter = { viewModel.nextChapter() }
+          )
+        }
       }
     }
 
@@ -342,7 +469,7 @@ fun ReaderScreen(
       )
     }
 
-    // Top Bar (Back, Manga & Chapter title, In-comic Translate Toggle, Settings)
+    // Top Bar (Back, Manga & Chapter title, Voice Toggle, Translate Toggle, Settings)
     AnimatedVisibility(
       visible = showControls,
       enter = fadeIn() + slideInVertically { -it },
@@ -354,10 +481,49 @@ fun ReaderScreen(
         chapterTitle = currentChapter.title,
         isTranslationActive = isTranslationActive,
         targetLang = targetLang,
+        isVoiceReaderActive = voiceState.isActive,
+        isVoiceReaderPlaying = voiceState.isPlaying,
+        onToggleVoiceReader = {
+          if (!voiceState.isActive) {
+            showControls = false
+            hasAutoHiddenOnce = true
+          }
+          viewModel.toggleVoiceReaderFromCurrentPage()
+        },
         onToggleTranslation = { viewModel.toggleTranslationOverlay() },
         onOpenLanguagePicker = { showSettingsSheet = true },
         onBack = onBack,
         onOpenSettings = { showSettingsSheet = true }
+      )
+    }
+
+    // Floating Voice Reader Caption & Mini-Player Dock
+    val captionBottomOffset by animateDpAsState(
+      targetValue = if (showControls) 144.dp else 14.dp,
+      label = "voice_caption_offset"
+    )
+    AnimatedVisibility(
+      visible = voiceState.isActive,
+      enter = fadeIn() + slideInVertically { it / 2 },
+      exit = fadeOut() + slideOutVertically { it / 2 },
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .navigationBarsPadding()
+        .padding(bottom = captionBottomOffset)
+    ) {
+      VoiceCaptionMiniPlayer(
+        state = voiceState,
+        onPrevLine = { viewModel.voicePrevLine() },
+        onTogglePlayPause = { viewModel.voiceTogglePlayPause() },
+        onNextLine = { viewModel.voiceNextLine() },
+        onStop = { viewModel.voiceStop() },
+        onOpenSettings = {
+          viewModel.ensureVoiceTtsInitialized()
+          showVoiceSheet = true
+        },
+        onRetry = { viewModel.voiceRetry() },
+        onSwitchToAndroidTts = { viewModel.voiceSelectEngineMode(VoiceEngineMode.ANDROID_TTS) },
+        onSwitchToOfflineOcr = { viewModel.voiceSelectDialogueSource(DialogueSourceMode.OFFLINE_OCR) }
       )
     }
 
@@ -373,17 +539,17 @@ fun ReaderScreen(
         totalPages = effectiveTotalPages,
         readerMode = readerMode,
         transitionStyle = transitionStyle,
-        onPageSeek = { page -> viewModel.updateReaderPage(page) },
+        onPageSeek = { page -> viewModel.seekReaderPage(page, saveImmediately = true) },
         onPrevPage = {
           if (currentPage > 1) {
-            viewModel.updateReaderPage(currentPage - 1)
+            viewModel.seekReaderPage(currentPage - 1, saveImmediately = false)
           } else {
             viewModel.prevChapter()
           }
         },
         onNextPage = {
           if (currentPage < effectiveTotalPages) {
-            viewModel.updateReaderPage(currentPage + 1)
+            viewModel.seekReaderPage(currentPage + 1, saveImmediately = false)
           } else {
             viewModel.nextChapter()
           }
@@ -414,7 +580,8 @@ fun ReaderScreen(
       Snackbar(
         modifier = Modifier
           .align(Alignment.TopCenter)
-          .padding(top = 80.dp, start = 16.dp, end = 16.dp),
+          .statusBarsPadding()
+          .padding(top = 64.dp, start = 16.dp, end = 16.dp),
         containerColor = CookieSurfaceVariantDark,
         contentColor = Color.White,
         action = {
@@ -448,10 +615,123 @@ fun ReaderScreen(
         onBrightnessChange = { viewModel.setReaderBrightness(it) },
         onTargetLangSelect = { viewModel.setTargetTranslationLang(it) },
         onToggleTranslation = { viewModel.toggleTranslationOverlay() },
+        onOpenVoiceSettings = {
+          showSettingsSheet = false
+          viewModel.ensureVoiceTtsInitialized()
+          showVoiceSheet = true
+        },
         onClose = { showSettingsSheet = false }
       )
     }
   }
+
+  // Voice Reader & Cast Settings Sheet
+  if (showVoiceSheet) {
+    ModalBottomSheet(
+      onDismissRequest = { showVoiceSheet = false },
+      sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+      containerColor = CookieSurfaceVariantDark
+    ) {
+      VoiceReaderSettingsSheetContent(
+        state = voiceState,
+        onSelectDialogueSource = { viewModel.voiceSelectDialogueSource(it) },
+        onSelectEngineMode = { viewModel.voiceSelectEngineMode(it) },
+        onSelectAndroidEngine = { viewModel.voiceSelectAndroidEngine(it) },
+        onRefreshEngines = { viewModel.voiceRefreshEngines() },
+        onOpenSystemTtsSettings = { AndroidTtsManager.openSystemTtsSettings(context) },
+        onOpenInstallTtsData = { pkg -> AndroidTtsManager.openInstallTtsData(context, pkg) },
+        onOpenExternalUrl = { url -> FreeVoiceProviders.openExternalUrl(context, url) },
+        onUpdateCustomTts = { viewModel.voiceUpdateCustomTts(it) },
+        onApplyCustomTtsPreset = { viewModel.voiceApplyCustomTtsPreset(it) },
+        onTestCustomTts = { viewModel.voiceTestCustomTts() },
+        onUpdateSettings = { viewModel.voiceUpdateSettings(it) },
+        onAssignSpeakerVoice = { key, name, aiVoice, androidVoice, customVoice, pitch, rate ->
+          viewModel.voiceAssignSpeaker(key, name, aiVoice, androidVoice, customVoice, pitch, rate)
+        },
+        onResetSpeakerOverride = { viewModel.voiceResetSpeaker(it) },
+        onPreviewAndroidVoice = { voiceName, pitch, rate, speakerName ->
+          viewModel.voicePreviewAndroid(voiceName, pitch, rate, speakerName)
+        },
+        onPreviewCustomVoice = { voiceName, rate, speakerName ->
+          viewModel.voicePreviewCustom(voiceName, rate, speakerName)
+        },
+        onClose = { showVoiceSheet = false }
+      )
+    }
+  }
+}
+
+@Composable
+private fun ImmersiveSystemBarsEffect(
+  barsVisible: Boolean,
+  isLightBackground: Boolean
+) {
+  val view = LocalView.current
+  val lifecycleOwner = LocalLifecycleOwner.current
+  val window = remember(view) { view.context.findActivity()?.window } ?: return
+  val controller = remember(window, view) { WindowCompat.getInsetsController(window, view) }
+
+  DisposableEffect(window, view) {
+    val previousStatusColor = window.statusBarColor
+    val previousNavColor = window.navigationBarColor
+    val previousLightStatus = controller.isAppearanceLightStatusBars
+    val previousLightNav = controller.isAppearanceLightNavigationBars
+    val previousBehavior = controller.systemBarsBehavior
+    val previousCutoutMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      window.attributes.layoutInDisplayCutoutMode
+    } else 0
+
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.statusBarColor = Color.Transparent.toArgb()
+    window.navigationBarColor = Color.Transparent.toArgb()
+    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      val params = window.attributes
+      params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+      window.attributes = params
+    }
+
+    onDispose {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+      controller.systemBarsBehavior = previousBehavior
+      controller.isAppearanceLightStatusBars = previousLightStatus
+      controller.isAppearanceLightNavigationBars = previousLightNav
+      window.statusBarColor = previousStatusColor
+      window.navigationBarColor = previousNavColor
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val params = window.attributes
+        params.layoutInDisplayCutoutMode = previousCutoutMode
+        window.attributes = params
+      }
+    }
+  }
+
+  LaunchedEffect(window, view, barsVisible, isLightBackground) {
+    val useDarkIcons = isLightBackground && !barsVisible
+    controller.isAppearanceLightStatusBars = useDarkIcons
+    controller.isAppearanceLightNavigationBars = useDarkIcons
+    if (barsVisible) {
+      controller.show(WindowInsetsCompat.Type.systemBars())
+    } else {
+      controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
+  }
+
+  DisposableEffect(lifecycleOwner, barsVisible) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME && !barsVisible) {
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+      }
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+  is Activity -> this
+  is ContextWrapper -> baseContext.findActivity()
+  else -> null
 }
 
 @Composable
@@ -460,24 +740,78 @@ private fun WebtoonContinuousReader(
   manga: MangaEntity,
   pageUrls: List<String>,
   totalPages: Int,
+  restoreKey: String,
+  targetRestorePage: Int,
+  arePagesReady: Boolean,
+  seekRequest: ReaderSeekRequest?,
   textColor: Color,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
   onTapCenter: () -> Unit,
+  onRestoreComplete: (Int) -> Unit,
   onPageVisible: (Int) -> Unit,
   onNextChapter: () -> Unit
 ) {
   val listState = rememberLazyListState()
+  var hasRestored by remember(restoreKey) { mutableStateOf(false) }
+  var isProgrammaticSeeking by remember(restoreKey) { mutableStateOf(false) }
+  var lastHandledSeekToken by remember(restoreKey) { mutableStateOf(-1L) }
 
-  LaunchedEffect(chapter.id) {
-    listState.scrollToItem(0)
+  // Restore saved page exactly once after chapter pages finish loading
+  LaunchedEffect(restoreKey, arePagesReady, totalPages) {
+    if (!arePagesReady || hasRestored) return@LaunchedEffect
+    val safeTotal = totalPages.coerceAtLeast(1)
+    val clamped = ReaderProgressHelper.clampPage(targetRestorePage, safeTotal)
+    val targetIndex = ReaderProgressHelper.pageToWebtoonIndex(clamped, safeTotal, hasBubbleAnchor = false)
+    isProgrammaticSeeking = true
+    try {
+      listState.scrollToItem(targetIndex)
+    } finally {
+      isProgrammaticSeeking = false
+      hasRestored = true
+      onRestoreComplete(clamped)
+    }
   }
 
-  LaunchedEffect(listState, totalPages) {
-    snapshotFlow { listState.firstVisibleItemIndex }.collect { index ->
-      val page = index.coerceIn(1, totalPages)
-      onPageVisible(page)
+  // Handle explicit programmatic seeks (slider release, Prev/Next Page, Voice Reader auto-turn/bubble)
+  LaunchedEffect(seekRequest?.token, arePagesReady, hasRestored, totalPages) {
+    val req = seekRequest ?: return@LaunchedEffect
+    if (!arePagesReady || !hasRestored || req.token == lastHandledSeekToken) return@LaunchedEffect
+    lastHandledSeekToken = req.token
+    val safeTotal = totalPages.coerceAtLeast(1)
+    val clamped = ReaderProgressHelper.clampPage(req.page, safeTotal)
+    val hasAnchor = req.scrollFractionY != null
+    val targetIndex = ReaderProgressHelper.pageToWebtoonIndex(clamped, safeTotal, hasBubbleAnchor = hasAnchor)
+
+    isProgrammaticSeeking = true
+    try {
+      val visibleItem = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == targetIndex }
+      val scrollOffset = if (req.scrollFractionY != null && visibleItem != null) {
+        (visibleItem.size * req.scrollFractionY.coerceIn(0f, 0.85f)).toInt()
+      } else {
+        0
+      }
+      val distance = abs(listState.firstVisibleItemIndex - targetIndex)
+      if (distance <= 3) {
+        listState.animateScrollToItem(targetIndex, scrollOffset)
+      } else {
+        listState.scrollToItem(targetIndex, scrollOffset)
+      }
+    } finally {
+      isProgrammaticSeeking = false
     }
+  }
+
+  // Report passive user scrolling only after initial restoration completes
+  LaunchedEffect(listState, totalPages, restoreKey, arePagesReady) {
+    snapshotFlow { listState.firstVisibleItemIndex }
+      .distinctUntilChanged()
+      .collect { index ->
+        if (hasRestored && !isProgrammaticSeeking && arePagesReady) {
+          val page = ReaderProgressHelper.webtoonIndexToPage(index, totalPages)
+          onPageVisible(page)
+        }
+      }
   }
 
   LazyColumn(
@@ -487,13 +821,14 @@ private fun WebtoonContinuousReader(
       .pointerInput(Unit) {
         detectTapGestures(onTap = { onTapCenter() })
       },
-    contentPadding = PaddingValues(top = 40.dp, bottom = 130.dp)
+    contentPadding = PaddingValues(top = 0.dp, bottom = 120.dp)
   ) {
-    // Chapter Title Banner
+    // Chapter Title Banner (index 0)
     item {
       Box(
         modifier = Modifier
           .fillMaxWidth()
+          .statusBarsPadding()
           .padding(horizontal = 20.dp, vertical = 24.dp),
         contentAlignment = Alignment.Center
       ) {
@@ -529,7 +864,7 @@ private fun WebtoonContinuousReader(
       }
     }
 
-    // Streamed Live Web Comic Pages OR Local Offline Panels
+    // Streamed Live Web Comic Pages OR Local Offline Panels (page p -> index p)
     if (pageUrls.isNotEmpty()) {
       items(pageUrls.size) { pageIndex ->
         val pageNum = pageIndex + 1
@@ -614,36 +949,74 @@ private fun HorizontalPagerReader(
   pageUrls: List<String>,
   totalPages: Int,
   reverseLayout: Boolean,
-  initialPage: Int,
+  restoreKey: String,
+  targetRestorePage: Int,
+  arePagesReady: Boolean,
+  seekRequest: ReaderSeekRequest?,
   transitionStyle: PageTransitionStyle,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
   textColor: Color,
   onTapCenter: () -> Unit,
+  onRestoreComplete: (Int) -> Unit,
   onPageChanged: (Int) -> Unit,
   onBoundaryPrevChapter: () -> Unit,
   onBoundaryNextChapter: () -> Unit
 ) {
   val safeCount = totalPages.coerceAtLeast(1)
   val pagerState = rememberPagerState(
-    initialPage = initialPage.coerceIn(0, safeCount - 1),
+    initialPage = (ReaderProgressHelper.clampPage(targetRestorePage, safeCount) - 1),
     pageCount = { safeCount }
   )
 
   val density = LocalDensity.current.density
   val coroutineScope = rememberCoroutineScope()
+  var hasRestored by remember(restoreKey) { mutableStateOf(false) }
+  var isProgrammaticSeeking by remember(restoreKey) { mutableStateOf(false) }
+  var lastHandledSeekToken by remember(restoreKey) { mutableStateOf(-1L) }
 
-  LaunchedEffect(chapter.id, initialPage, safeCount) {
-    val target = initialPage.coerceIn(0, safeCount - 1)
-    if (pagerState.currentPage != target) {
-      pagerState.animateScrollToPage(target)
+  // Restore saved page once pages are ready
+  LaunchedEffect(restoreKey, arePagesReady, safeCount) {
+    if (!arePagesReady || hasRestored) return@LaunchedEffect
+    val clamped = ReaderProgressHelper.clampPage(targetRestorePage, safeCount)
+    isProgrammaticSeeking = true
+    try {
+      pagerState.scrollToPage(clamped - 1)
+    } finally {
+      isProgrammaticSeeking = false
+      hasRestored = true
+      onRestoreComplete(clamped)
     }
   }
 
-  LaunchedEffect(pagerState) {
-    snapshotFlow { pagerState.currentPage }.collect { page ->
-      onPageChanged(page)
+  // Handle explicit programmatic seeks without fighting user swipes
+  LaunchedEffect(seekRequest?.token, arePagesReady, hasRestored, safeCount) {
+    val req = seekRequest ?: return@LaunchedEffect
+    if (!arePagesReady || !hasRestored || req.token == lastHandledSeekToken) return@LaunchedEffect
+    lastHandledSeekToken = req.token
+    val targetIdx = ReaderProgressHelper.clampPage(req.page, safeCount) - 1
+    if (pagerState.currentPage == targetIdx) return@LaunchedEffect
+    isProgrammaticSeeking = true
+    try {
+      if (abs(pagerState.currentPage - targetIdx) <= 2) {
+        pagerState.animateScrollToPage(targetIdx)
+      } else {
+        pagerState.scrollToPage(targetIdx)
+      }
+    } finally {
+      isProgrammaticSeeking = false
     }
+  }
+
+  // Emit passive page change only when a swipe settles after restoration
+  LaunchedEffect(pagerState, restoreKey, arePagesReady) {
+    snapshotFlow { pagerState.settledPage }
+      .distinctUntilChanged()
+      .collect { settled ->
+        if (hasRestored && !isProgrammaticSeeking && arePagesReady) {
+          onPageChanged(settled)
+        }
+      }
   }
 
   Box(modifier = Modifier.fillMaxSize()) {
@@ -661,8 +1034,7 @@ private fun HorizontalPagerReader(
             pageOffsetFraction = pageOffsetFraction,
             style = transitionStyle,
             density = density
-          )
-          .padding(horizontal = 6.dp, vertical = 56.dp),
+          ),
         contentAlignment = Alignment.Center
       ) {
         if (pageUrls.isNotEmpty() && pageIndex < pageUrls.size) {

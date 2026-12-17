@@ -11,6 +11,7 @@ import com.example.data.remote.CatalogFetchResult
 import com.example.data.remote.KuroHttpClient
 import com.example.data.remote.OnlineMangaService
 import com.example.data.remote.SourceCatalogUpdate
+import com.example.data.remote.SourceParsers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -62,6 +63,8 @@ class MangaRepository(
   val readingHistory: Flow<List<HistoryEntity>> = mangaDao.getReadingHistory()
 
   fun getMangaById(id: String): Flow<MangaEntity?> = mangaDao.getMangaById(id)
+
+  suspend fun getMangaByIdSync(id: String): MangaEntity? = mangaDao.getMangaByIdSync(id)
 
   fun getChaptersForManga(mangaId: String): Flow<List<ChapterEntity>> =
     mangaDao.getChaptersForManga(mangaId)
@@ -142,10 +145,20 @@ class MangaRepository(
       if (existing == null) {
         mangaDao.insertMangaIgnore(incoming)
       } else {
-        val mergedAlts = (
-          existing.altTitle.split(Regex("[•|,;/]")) +
-            incoming.altTitle.split(Regex("[•|,;/]"))
-          )
+        val isMangaDex = incoming.sourceName.equals("MANGADEX", ignoreCase = true)
+        val existingAltParts = existing.altTitle.split(Regex("[•|,;/]"))
+          .let { parts ->
+            if (isMangaDex) parts.filter { SourceParsers.latinLetterRatio(it) >= 0.6f } else parts
+          }
+        val incomingAltParts = incoming.altTitle.split(Regex("[•|,;/]"))
+        val combinedAltParts = if (isMangaDex) incomingAltParts + existingAltParts else existingAltParts + incomingAltParts
+        val fallbackAlt = when {
+          isMangaDex && incoming.altTitle.isNotBlank() -> incoming.altTitle
+          isMangaDex && SourceParsers.latinLetterRatio(existing.altTitle) < 0.6f -> ""
+          incoming.altTitle.length > existing.altTitle.length -> incoming.altTitle
+          else -> existing.altTitle
+        }
+        val mergedAlts = combinedAltParts
           .map { it.trim() }
           .filter {
             it.isNotBlank() &&
@@ -155,9 +168,12 @@ class MangaRepository(
           .distinct()
           .take(10)
           .joinToString(" • ")
-          .ifBlank { if (incoming.altTitle.length > existing.altTitle.length) incoming.altTitle else existing.altTitle }
+          .ifBlank { fallbackAlt }
 
+        val existingSynopsisNonLatin = isMangaDex && SourceParsers.latinLetterRatio(existing.synopsis) < 0.5f
         val bestSynopsis = when {
+          existingSynopsisNonLatin && incoming.synopsis.isNotBlank() -> incoming.synopsis
+          isMangaDex && !OnlineMangaService.isBoilerplateSynopsis(incoming.synopsis) -> incoming.synopsis
           !OnlineMangaService.isBoilerplateSynopsis(incoming.synopsis) &&
             (OnlineMangaService.isBoilerplateSynopsis(existing.synopsis) || incoming.synopsis.length > existing.synopsis.length) ->
             incoming.synopsis
@@ -203,17 +219,40 @@ class MangaRepository(
       if (manga.sourceName == "LOCAL") {
         return@withContext existing
       }
-      // If we only have 0 or 1 visited chapter (or forceRefresh is requested), fetch ALL chapters
-      if (!forceRefresh && existing.size > 1) {
+      // Re-fetch when only 0–1 chapters exist, forceRefresh is requested, or a MangaMelon entry only cached a tiny teaser list
+      val isTruncatedMelonCache = manga.sourceName.equals("MANGAMELON", ignoreCase = true) && existing.size <= 3
+      if (!forceRefresh && existing.size > 1 && !isTruncatedMelonCache) {
         return@withContext existing
       }
 
       val fetched = onlineService.fetchChapters(manga)
       if (fetched.isNotEmpty()) {
-        val existingNumbers = existing.map { it.chapterNumber }.toSet()
-        val toInsert = fetched.filter { it.chapterNumber !in existingNumbers }
-        if (toInsert.isNotEmpty()) {
-          mangaDao.insertChaptersIgnore(toInsert)
+        if (forceRefresh || fetched.size > existing.size) {
+          val existingByNumber = existing.associateBy { it.chapterNumber }
+          val downloadedNumbers = existing.filter { it.isDownloaded }.map { it.chapterNumber }.toSet()
+          mangaDao.deleteNonDownloadedChaptersForManga(mangaId)
+          val toInsert = fetched
+            .filter { it.chapterNumber !in downloadedNumbers }
+            .map { ch ->
+              val prev = existingByNumber[ch.chapterNumber]
+              if (prev != null) {
+                ch.copy(
+                  isRead = prev.isRead,
+                  readProgressPage = prev.readProgressPage
+                )
+              } else {
+                ch
+              }
+            }
+          if (toInsert.isNotEmpty()) {
+            mangaDao.insertChaptersIgnore(toInsert)
+          }
+        } else {
+          val existingNumbers = existing.map { it.chapterNumber }.toSet()
+          val toInsert = fetched.filter { it.chapterNumber !in existingNumbers }
+          if (toInsert.isNotEmpty()) {
+            mangaDao.insertChaptersIgnore(toInsert)
+          }
         }
         val updated = mangaDao.getChaptersForMangaSync(mangaId)
         mangaDao.updateTotalChapters(mangaId, updated.size)
@@ -481,21 +520,30 @@ class MangaRepository(
     mangaTitle: String,
     genres: String
   ) {
+    val safePage = page.coerceAtLeast(1)
     val now = System.currentTimeMillis()
-    mangaDao.updateReadingProgress(mangaId, chapterId, chapterNum, page, now)
-    mangaDao.updateChapterReadProgress(chapterId, isCompleted, page)
+    val existingChapter = mangaDao.getChapterByIdSync(chapterId)
+    val resolvedCompleted = isCompleted || (existingChapter?.isRead == true)
 
-    mangaDao.insertHistory(
-      HistoryEntity(
-        mangaId = mangaId,
-        mangaTitle = mangaTitle,
-        chapterId = chapterId,
-        chapterNumber = chapterNum,
-        page = page,
-        readTimestamp = now,
-        genres = genres
+    mangaDao.updateReadingProgress(mangaId, chapterId, chapterNum, safePage, now)
+    mangaDao.updateChapterReadProgress(chapterId, resolvedCompleted, safePage)
+
+    val existingHistory = mangaDao.getHistoryForChapterSync(mangaId, chapterId)
+    if (existingHistory != null) {
+      mangaDao.updateHistoryProgress(existingHistory.id, safePage, now)
+    } else {
+      mangaDao.insertHistory(
+        HistoryEntity(
+          mangaId = mangaId,
+          mangaTitle = mangaTitle,
+          chapterId = chapterId,
+          chapterNumber = chapterNum,
+          page = safePage,
+          readTimestamp = now,
+          genres = genres
+        )
       )
-    )
+    }
 
     val manga = mangaDao.getMangaByIdSync(mangaId)
     if (manga != null && manga.readingStatus == "NONE") {

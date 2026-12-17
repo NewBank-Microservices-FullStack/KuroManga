@@ -86,17 +86,22 @@ class OnlineMangaService(appContext: Context? = null) {
       var enriched = list
 
       if (trimmedQuery.isNotBlank() && (source == OnlineSource.ASURA || source == OnlineSource.MANGAMELON)) {
+        val acceptedQueries = mutableListOf(trimmedQuery)
         val metaHints = withTimeoutOrNull(3_500L) {
           fetchExternalAliasHints(trimmedQuery, includeMangaDex = true)
         } ?: emptyList()
         if (list.none { matchesSearchQuery(it, trimmedQuery) } && update.diagnostic.state != SourceFetchState.NEEDS_VERIFICATION) {
           val aliases = extractSearchAliases(metaHints, trimmedQuery)
-          for (alias in aliases.take(1)) {
+          for (alias in aliases.take(2)) {
             val extraUpdate = runCatching {
               fetchSingleSourceCatalog(source, 1, alias, comicType, allowHeadless = true, forceRetry = false)
             }.getOrNull()
-            if (extraUpdate != null && extraUpdate.mangas.isNotEmpty()) {
-              list = (list + extraUpdate.mangas).distinctBy { it.id }
+            val matchedExtra = if (extraUpdate != null && extraUpdate.mangas.isNotEmpty()) {
+              SourceParsers.filterSearchCandidates(extraUpdate.mangas, listOf(trimmedQuery, alias))
+            } else emptyList()
+            if (extraUpdate != null && matchedExtra.isNotEmpty()) {
+              acceptedQueries.add(alias)
+              list = (list + matchedExtra).distinctBy { it.id }
               update = extraUpdate.copy(
                 mangas = list,
                 diagnostic = extraUpdate.diagnostic.copy(
@@ -108,15 +113,29 @@ class OnlineMangaService(appContext: Context? = null) {
             }
           }
         }
-        enriched = consolidateUnifiedResults(list + metaHints)
+        val consolidated = consolidateUnifiedResults(list + metaHints)
           .filter { it.sourceName.equals(source.code, ignoreCase = true) }
+        val filtered = SourceParsers.filterSearchCandidates(consolidated, acceptedQueries)
+        enriched = if (filtered.isNotEmpty()) {
+          filtered
+        } else {
+          consolidated.filter { item -> acceptedQueries.any { q -> matchesSearchQuery(item, q) } }
+        }
       }
 
       val ranked = rankByQueryIfNeeded(enriched, trimmedQuery)
-      val finalDiag = if (ranked.isNotEmpty() && update.diagnostic.state != SourceFetchState.SUCCESS) {
-        update.diagnostic.copy(state = SourceFetchState.SUCCESS, itemCount = ranked.size)
-      } else {
-        update.diagnostic
+      val finalDiag = when {
+        ranked.isNotEmpty() && update.diagnostic.state != SourceFetchState.SUCCESS ->
+          update.diagnostic.copy(state = SourceFetchState.SUCCESS, itemCount = ranked.size)
+        ranked.isNotEmpty() ->
+          update.diagnostic.copy(itemCount = ranked.size)
+        trimmedQuery.isNotBlank() && update.diagnostic.state == SourceFetchState.SUCCESS ->
+          update.diagnostic.copy(
+            state = SourceFetchState.EMPTY,
+            itemCount = 0,
+            summary = "No matching titles for \"$trimmedQuery\""
+          )
+        else -> update.diagnostic
       }
       onSourceUpdate?.invoke(SourceCatalogUpdate(source, ranked, finalDiag))
       return@withContext CatalogFetchResult(
@@ -982,11 +1001,11 @@ class OnlineMangaService(appContext: Context? = null) {
     forceRetry: Boolean
   ): SourceCatalogUpdate {
     val notes = mutableListOf<String>()
-    val apiUrl = SourceParsers.buildMangaDexSearchUrl(page, query, comicType, minimal = false)
+    val apiUrl = SourceParsers.buildMangaDexSearchUrl(page, query, comicType, minimal = false, englishOnly = true)
     var http = executeGetDetailed(apiUrl, accept = "application/json", fastFail = true, useMangaDexClient = true)
     if (http.statusCode == 400) {
       notes.add("API 400: ${SourceParsers.extractMangaDexError(http.body) ?: "retrying minimal"}")
-      val minUrl = SourceParsers.buildMangaDexSearchUrl(page, query, comicType, minimal = true)
+      val minUrl = SourceParsers.buildMangaDexSearchUrl(page, query, comicType, minimal = true, englishOnly = true)
       http = executeGetDetailed(minUrl, accept = "application/json", fastFail = true, useMangaDexClient = true)
     }
     if (!http.body.isNullOrBlank()) {
@@ -994,7 +1013,23 @@ class OnlineMangaService(appContext: Context? = null) {
       if (apiErr != null) {
         notes.add("Direct API: $apiErr")
       } else {
-        val parsed = parseMangaDexCatalogJson(http.body)
+        var parsed = parseMangaDexCatalogJson(http.body)
+        // If an explicit search has no exact English-hosted title (e.g. English chapters removed/external),
+        // fetch matching catalog entries without the translation filter while still resolving English titles
+        // and falling back to English mirrors for chapters.
+        if (http.statusCode == 200 && query.isNotBlank() && page == 1 &&
+          parsed.none { SourceParsers.matchSearchTier(it.title, it.altTitle, it.sourceUrl, query) >= 3 }
+        ) {
+          val broadUrl = SourceParsers.buildMangaDexSearchUrl(1, query, comicType, minimal = false, englishOnly = false)
+          val broadHttp = executeGetDetailed(broadUrl, accept = "application/json", fastFail = true, useMangaDexClient = true)
+          if (broadHttp.isOk && SourceParsers.extractMangaDexError(broadHttp.body) == null) {
+            val broadParsed = parseMangaDexCatalogJson(broadHttp.body!!)
+            val broadMatches = SourceParsers.filterSearchCandidates(broadParsed, listOf(query))
+            if (broadMatches.isNotEmpty()) {
+              parsed = (parsed + broadMatches).distinctBy { it.id }
+            }
+          }
+        }
         if (parsed.isNotEmpty()) {
           return SourceCatalogUpdate(
             OnlineSource.MANGADEX,
@@ -1056,7 +1091,14 @@ class OnlineMangaService(appContext: Context? = null) {
       if (apiErr != null) {
         notes.add("WebView API: $apiErr")
       } else {
-        val parsed = parseMangaDexCatalogJson(webApi.payload)
+        var parsed = parseMangaDexCatalogJson(webApi.payload)
+        if (parsed.isEmpty() && query.isNotBlank() && page == 1) {
+          val broadUrl = SourceParsers.buildMangaDexSearchUrl(1, query, comicType, minimal = false, englishOnly = false)
+          val broadWeb = scraper.fetchApiJsonDetailed("https://mangadex.org/", broadUrl, timeoutMs = 12_000L)
+          if (!broadWeb.payload.isNullOrBlank() && SourceParsers.extractMangaDexError(broadWeb.payload) == null) {
+            parsed = SourceParsers.filterSearchCandidates(parseMangaDexCatalogJson(broadWeb.payload), listOf(query))
+          }
+        }
         if (parsed.isNotEmpty()) {
           return SourceCatalogUpdate(
             OnlineSource.MANGADEX,
@@ -1093,16 +1135,17 @@ class OnlineMangaService(appContext: Context? = null) {
       else -> ""
     }
     val webUrl = if (query.isNotBlank()) {
-      "https://mangadex.org/titles?q=${URLEncoder.encode(query.trim(), "UTF-8")}$originParam"
+      "https://mangadex.org/titles?q=${URLEncoder.encode(query.trim(), "UTF-8")}$originParam&translatedLang=en"
     } else {
-      "https://mangadex.org/titles?order=followedCount.desc$originParam"
+      "https://mangadex.org/titles?order=followedCount.desc$originParam&translatedLang=en&onlyAvailableChapters=true"
     }
     val webDom = scraper.extractCatalog(
       url = webUrl,
       extractorJs = SourceExtractionScripts.MANGADEX_CATALOG_EXTRACT_JS,
       minItems = if (query.isNotBlank()) 1 else 3,
       timeoutMs = 18_000L,
-      forceRetry = false
+      forceRetry = false,
+      matchQuery = query.takeIf { it.isNotBlank() }
     )
     val parsed = SourceExtractionScripts.mapExtractedCatalogObjects(OnlineSource.MANGADEX, webDom.payload, comicType)
     return if (parsed.isNotEmpty()) {
@@ -1141,33 +1184,22 @@ class OnlineMangaService(appContext: Context? = null) {
         if (rawId.isBlank()) continue
         val attrs = item.optJSONObject("attributes") ?: continue
 
-        val titleObj = attrs.optJSONObject("title")
-        val title = extractLocalizedString(titleObj) ?: "Untitled Series"
-
+        val titleMap = jsonObjectToStringMap(attrs.optJSONObject("title"))
         val altTitlesArr = attrs.optJSONArray("altTitles")
-        val collectedAlts = mutableListOf<String>()
+        val altTitleMaps = mutableListOf<Map<String, String>>()
         if (altTitlesArr != null) {
-          // Prioritize English and romanized altTitles first so cross-site names aren't truncated
           for (a in 0 until altTitlesArr.length()) {
-            val altObj = altTitlesArr.optJSONObject(a) ?: continue
-            val enAlt = altObj.optString("en").trim()
-              .ifBlank { altObj.optString("ko-ro").trim() }
-              .ifBlank { altObj.optString("ja-ro").trim() }
-            if (enAlt.isNotBlank() && !enAlt.equals(title, true)) {
-              collectedAlts.add(enAlt)
-            }
-          }
-          for (a in 0 until minOf(altTitlesArr.length(), 16)) {
-            val altStr = extractLocalizedString(altTitlesArr.optJSONObject(a))
-            if (!altStr.isNullOrBlank() && !altStr.equals(title, true)) {
-              collectedAlts.add(altStr)
-            }
+            val map = jsonObjectToStringMap(altTitlesArr.optJSONObject(a))
+            if (map.isNotEmpty()) altTitleMaps.add(map)
           }
         }
-        val altTitle = collectedAlts.distinct().take(10).joinToString(" • ").ifBlank { "MangaDex Live" }
 
-        val descObj = attrs.optJSONObject("description")
-        val synopsis = (extractLocalizedString(descObj) ?: "Live comic loaded from MangaDex.").take(900)
+        val title = SourceParsers.resolveMangaDexTitle(titleMap, altTitleMaps)
+        val collectedAlts = SourceParsers.collectMangaDexReadableAltTitles(title, titleMap, altTitleMaps)
+        val altTitle = collectedAlts.joinToString(" • ").ifBlank { "MangaDex Live" }
+
+        val descMap = jsonObjectToStringMap(attrs.optJSONObject("description"))
+        val synopsis = (SourceParsers.resolveMangaDexEnglishDescription(descMap) ?: "Live comic loaded from MangaDex.").take(900)
 
         val origLang = attrs.optString("originalLanguage", "ja")
         val resolvedType = when (origLang) {
@@ -1256,11 +1288,9 @@ class OnlineMangaService(appContext: Context? = null) {
   private suspend fun fetchMangaDexChapters(manga: MangaEntity): List<ChapterEntity> {
     return try {
       val rawId = manga.id.removePrefix("mdx-")
-      val englishChapters = fetchMangaDexFeedPaginated(rawId, manga.id, englishOnly = true)
-      if (englishChapters.isNotEmpty()) {
-        return englishChapters
-      }
-      fetchMangaDexFeedPaginated(rawId, manga.id, englishOnly = false)
+      // Keep MangaDex strictly English so missing/removed EN chapters fall back to English mirrors
+      // rather than silently loading mixed foreign-language translations.
+      fetchMangaDexFeedPaginated(rawId, manga.id, englishOnly = true)
     } catch (e: Exception) {
       Log.w(TAG, "MangaDex chapters error: ${e.message}")
       emptyList()
@@ -1289,19 +1319,22 @@ class OnlineMangaService(appContext: Context? = null) {
 
       for (i in 0 until data.length()) {
         val ch = data.optJSONObject(i) ?: continue
-        val chId = ch.optString("id")
+        val chId = optNonNullString(ch, "id")
+        if (chId.isBlank()) continue
         val attrs = ch.optJSONObject("attributes") ?: continue
-        val externalUrl = attrs.optString("externalUrl", "")
+        val lang = optNonNullString(attrs, "translatedLanguage").lowercase(Locale.ROOT)
+        if (englishOnly && lang.isNotBlank() && !lang.startsWith("en")) continue
+        val externalUrl = optNonNullString(attrs, "externalUrl")
         val pages = attrs.optInt("pages", 0)
         if (pages <= 0 && externalUrl.isNotBlank()) continue
 
-        val chNumStr = attrs.optString("chapter", "").ifBlank { "${offset + i + 1}" }
+        val chNumStr = optNonNullString(attrs, "chapter").ifBlank { "${offset + i + 1}" }
         if (!seenNums.add(chNumStr)) continue
 
         val chNum = chNumStr.toFloatOrNull() ?: (offset + i + 1).toFloat()
-        val chTitle = attrs.optString("title", "").trim()
+        val chTitle = optNonNullString(attrs, "title")
         val displayTitle = if (chTitle.isNotBlank()) "Ch. $chNumStr: $chTitle" else "Chapter $chNumStr"
-        val publishAt = attrs.optString("publishAt", "").take(10).ifBlank { "Recent" }
+        val publishAt = optNonNullString(attrs, "publishAt").take(10).ifBlank { "Recent" }
 
         chapters.add(
           ChapterEntity(
@@ -1368,40 +1401,65 @@ class OnlineMangaService(appContext: Context? = null) {
     forceRetry: Boolean
   ): SourceCatalogUpdate {
     val notes = mutableListOf<String>()
+    val trimmed = query.trim()
+    val isSearch = trimmed.isNotBlank()
+    val parseCap = if (isSearch) 120 else 30
 
-    // Tier 1a: Direct AsuraComic JSON API
-    val apiUrl = SourceParsers.buildAsuraApiUrl(page, query)
-    val apiResp = executeGetDetailed(apiUrl, accept = "application/json", fastFail = true)
-    if (apiResp.isOk) {
-      val apiParsed = SourceParsers.parseAsuraApiJson(apiResp.body!!)
-      if (apiParsed.isNotEmpty()) {
+    fun finalizeAsura(items: List<MangaEntity>): List<MangaEntity> =
+      if (isSearch) SourceParsers.filterSearchCandidates(items, listOf(trimmed)) else items.take(24)
+
+    // Tier 1a: Direct AsuraComic JSON API (when searching, verify results match the query)
+    val apiUrls = SourceParsers.buildAsuraApiSearchUrls(page, trimmed)
+    var lastHttp = HttpGetResult(finalUrl = apiUrls.first())
+    for (apiUrl in apiUrls) {
+      val apiResp = executeGetDetailed(apiUrl, accept = "application/json", fastFail = true)
+      lastHttp = apiResp
+      if (apiResp.challengeDetected) {
+        notes.add("API challenged (${apiResp.statusCode})")
+        break
+      }
+      if (!apiResp.isOk) {
+        notes.add("API: ${apiResp.errorMessage ?: "HTTP ${apiResp.statusCode ?: "?"}"}")
+        if (apiResp.statusCode == null || apiResp.statusCode >= 400) break
+        continue
+      }
+      val apiParsed = SourceParsers.parseAsuraApiJson(apiResp.body!!, maxItems = parseCap)
+      val matched = finalizeAsura(apiParsed)
+      if (matched.isNotEmpty()) {
         return SourceCatalogUpdate(
           OnlineSource.ASURA,
-          apiParsed,
+          matched,
           SourceDiagnostic(
             source = OnlineSource.ASURA,
             state = SourceFetchState.SUCCESS,
             method = SourceFetchMethod.HTTP_API,
-            itemCount = apiParsed.size,
+            itemCount = matched.size,
             httpStatus = apiResp.statusCode,
             finalUrl = apiResp.finalUrl,
-            summary = "Loaded ${apiParsed.size} via API"
+            summary = "Loaded ${matched.size} via API"
           )
         )
       }
+      if (isSearch && apiParsed.isNotEmpty()) {
+        notes.add("API returned ${apiParsed.size} unfiltered items (0 matched)")
+      }
     }
-    notes.add("API: ${apiResp.errorMessage ?: "HTTP ${apiResp.statusCode ?: "?"}"}")
 
     // Tier 1b: Direct HTML (__next_f + anchors)
-    val candidateUrls = if (query.isNotBlank()) {
-      listOf("https://asuracomic.net/series?page=$page&name=${URLEncoder.encode(query, "UTF-8")}")
+    val encPlus = if (isSearch) URLEncoder.encode(trimmed, "UTF-8") else ""
+    val encPct = encPlus.replace("+", "%20")
+    val candidateUrls = if (isSearch) {
+      listOf(
+        "https://asuracomic.net/series?page=$page&name=$encPlus",
+        "https://asuracomic.net/series?page=$page&name=$encPct",
+        "https://asuracomic.net/series?page=$page&search=$encPlus"
+      ).distinct()
     } else if (page == 1) {
       listOf("https://asuracomic.net/series?page=1", "https://asuracomic.net/")
     } else {
       listOf("https://asuracomic.net/series?page=$page")
     }
 
-    var lastHttp = apiResp
     for (u in candidateUrls) {
       val resp = executeGetDetailed(u, fastFail = true)
       lastHttp = resp
@@ -1410,25 +1468,26 @@ class OnlineMangaService(appContext: Context? = null) {
         break
       }
       if (resp.isOk) {
-        val nextParsed = parseAsuraNextPayload(resp.body!!)
-        val domParsed = parseAsuraCatalogHtml(resp.body)
+        val nextParsed = parseAsuraNextPayload(resp.body!!, maxResults = parseCap)
+        val domParsed = parseAsuraCatalogHtml(resp.body, maxResults = parseCap)
         val merged = (nextParsed + domParsed).distinctBy { it.id }
-        if (merged.isNotEmpty()) {
+        val matched = finalizeAsura(merged)
+        if (matched.isNotEmpty()) {
           return SourceCatalogUpdate(
             OnlineSource.ASURA,
-            merged,
+            matched,
             SourceDiagnostic(
               source = OnlineSource.ASURA,
               state = SourceFetchState.SUCCESS,
               method = SourceFetchMethod.HTTP_HTML,
-              itemCount = merged.size,
+              itemCount = matched.size,
               httpStatus = resp.statusCode,
               finalUrl = resp.finalUrl,
-              summary = "Loaded ${merged.size} via HTML"
+              summary = "Loaded ${matched.size} via HTML"
             )
           )
         }
-        notes.add("HTML 0 parsed (${resp.body.length}B)")
+        notes.add(if (isSearch) "HTML ${merged.size} parsed, 0 matched" else "HTML 0 parsed (${resp.body.length}B)")
       } else {
         notes.add("HTML: ${resp.errorMessage ?: "HTTP ${resp.statusCode ?: "?"}"}")
       }
@@ -1449,35 +1508,88 @@ class OnlineMangaService(appContext: Context? = null) {
     )
 
     // Tier 2: Behind-surface visible Chromium WebView extraction (DOM + __next_f + generic card fallback)
-    var lastWeb = WebExtractionResult(finalUrl = candidateUrls.first(), errorReason = "Not run")
-    for ((idx, u) in candidateUrls.withIndex()) {
+    val webTargets = if (isSearch) listOf(candidateUrls.first()) else candidateUrls
+    var lastWeb = WebExtractionResult(finalUrl = webTargets.first(), errorReason = "Not run")
+    for ((idx, u) in webTargets.withIndex()) {
       val web = scraper.extractCatalog(
         url = u,
         extractorJs = SourceExtractionScripts.ASURA_CATALOG_EXTRACT_JS,
-        minItems = if (query.isNotBlank()) 1 else 3,
+        minItems = if (isSearch) 1 else 3,
         timeoutMs = 20_000L,
-        forceRetry = forceRetry && idx == 0
+        forceRetry = forceRetry && idx == 0,
+        matchQuery = if (isSearch) trimmed else null
       )
       lastWeb = web
       val parsed = SourceExtractionScripts.mapExtractedCatalogObjects(OnlineSource.ASURA, web.payload)
-      if (parsed.isNotEmpty()) {
+      val matched = finalizeAsura(parsed)
+      if (matched.isNotEmpty()) {
         return SourceCatalogUpdate(
           OnlineSource.ASURA,
-          parsed,
+          matched,
           SourceDiagnostic(
             source = OnlineSource.ASURA,
             state = SourceFetchState.SUCCESS,
             method = SourceFetchMethod.WEBVIEW_DOM,
-            itemCount = parsed.size,
+            itemCount = matched.size,
             httpStatus = web.httpStatus,
             finalUrl = web.finalUrl,
             pageTitle = web.pageTitle,
-            summary = "Loaded ${parsed.size} via browser"
+            summary = "Loaded ${matched.size} via browser"
           )
         )
       }
       if (web.challengeDetected || web.rendererCrashed) break
     }
+
+    // Tier 3: Interactive search-form submission on asuracomic.net/series if URL params didn't match
+    if (isSearch && !lastWeb.challengeDetected && !lastWeb.rendererCrashed) {
+      val formWeb = scraper.extractCatalog(
+        url = "https://asuracomic.net/series?page=1",
+        extractorJs = SourceExtractionScripts.ASURA_CATALOG_EXTRACT_JS,
+        minItems = 1,
+        timeoutMs = 20_000L,
+        forceRetry = false,
+        searchInputQuery = trimmed,
+        matchQuery = trimmed
+      )
+      lastWeb = formWeb
+      val parsed = SourceExtractionScripts.mapExtractedCatalogObjects(OnlineSource.ASURA, formWeb.payload)
+      val matched = finalizeAsura(parsed)
+      if (matched.isNotEmpty()) {
+        return SourceCatalogUpdate(
+          OnlineSource.ASURA,
+          matched,
+          SourceDiagnostic(
+            source = OnlineSource.ASURA,
+            state = SourceFetchState.SUCCESS,
+            method = SourceFetchMethod.WEBVIEW_DOM,
+            itemCount = matched.size,
+            httpStatus = formWeb.httpStatus,
+            finalUrl = formWeb.finalUrl,
+            pageTitle = formWeb.pageTitle,
+            summary = "Loaded ${matched.size} via site search"
+          )
+        )
+      }
+    }
+
+    if (isSearch && !lastWeb.challengeDetected && !lastWeb.rendererCrashed && !lastWeb.timedOut) {
+      return SourceCatalogUpdate(
+        OnlineSource.ASURA,
+        emptyList(),
+        SourceDiagnostic(
+          source = OnlineSource.ASURA,
+          state = SourceFetchState.EMPTY,
+          method = SourceFetchMethod.WEBVIEW_DOM,
+          itemCount = 0,
+          httpStatus = lastWeb.httpStatus,
+          finalUrl = lastWeb.finalUrl,
+          summary = "No matching titles for \"$trimmed\"",
+          debugDetail = notes.joinToString("; ")
+        )
+      )
+    }
+
     return SourceCatalogUpdate(
       OnlineSource.ASURA,
       emptyList(),
@@ -1485,7 +1597,7 @@ class OnlineMangaService(appContext: Context? = null) {
     )
   }
 
-  internal fun parseAsuraNextPayload(html: String): List<MangaEntity> {
+  internal fun parseAsuraNextPayload(html: String, maxResults: Int = 36): List<MangaEntity> {
     if (!html.contains("__next_f")) return emptyList()
     val cleaned = html
       .replace("\\\"", "\"")
@@ -1494,7 +1606,7 @@ class OnlineMangaService(appContext: Context? = null) {
       .replace(Regex(""""status"\s*:\s*\{[^{}]*\}"""), "")
 
     val slugRegex = Regex(""""slug"\s*:\s*"([a-z0-9][a-z0-9-]{2,})"""")
-    val nameFieldRegex = Regex(""""(?:name|title)"\s*:\s*"([^"\\]{2,100})"""")
+    val nameFieldRegex = Regex(""""(?:name|title)"\s*:\s*"([^"\\]{2,120})"""")
     val coverFieldRegex = Regex("""https://[^"'\s\\<>]+/storage/media/[^"'\s\\<>]+""")
     val skipNames = setOf(
       "ongoing", "completed", "hiatus", "dropped", "coming soon", "manhwa", "manga", "manhua"
@@ -1507,21 +1619,66 @@ class OnlineMangaService(appContext: Context? = null) {
       val slug = m.groupValues[1].trim()
       if (slug.contains("chapter", true) || slug.length < 4 || !seen.add(slug)) continue
 
-      val winStart = (m.range.first - 420).coerceAtLeast(0)
-      val winEnd = (m.range.last + 480).coerceAtMost(cleaned.length)
+      val winStart = (m.range.first - 650).coerceAtLeast(0)
+      val winEnd = (m.range.last + 650).coerceAtMost(cleaned.length)
       val snippet = cleaned.substring(winStart, winEnd)
 
       val slugRelStart = m.range.first - winStart
-      val candidateNames = nameFieldRegex.findAll(snippet)
-        .mapNotNull { nm ->
-          val txt = decodeHtml(nm.groupValues[1].trim())
-          if (txt.lowercase() in skipNames || txt.equals(slug, true)) null
-          else nm.range.first to txt
-        }
-        .sortedBy { (pos, _) -> abs(pos - slugRelStart) }
-        .toList()
+      val slugRelEnd = m.range.last - winStart
 
-      val name = candidateNames.firstOrNull()?.second ?: continue
+      // Prefer a name/title inside the exact enclosing JSON object so adjacent series never bleed in
+      var objStart = -1
+      var depth = 0
+      for (i in slugRelStart downTo 0) {
+        when (snippet[i]) {
+          '}' -> depth++
+          '{' -> if (depth == 0) { objStart = i; break } else depth--
+        }
+      }
+      var objEnd = -1
+      if (objStart >= 0) {
+        depth = 0
+        for (i in slugRelEnd until snippet.length) {
+          when (snippet[i]) {
+            '{' -> depth++
+            '}' -> if (depth == 0) { objEnd = i; break } else depth--
+          }
+        }
+      }
+      val searchScope = if (objStart >= 0 && objEnd > objStart) {
+        snippet.substring(objStart, objEnd + 1)
+      } else {
+        snippet
+      }
+      val scopeOffset = if (objStart >= 0 && objEnd > objStart) objStart else 0
+
+      fun findCandidateNames(scope: String, offset: Int): List<String> =
+        nameFieldRegex.findAll(scope)
+          .mapNotNull { nm ->
+            val txt = decodeHtml(nm.groupValues[1].trim())
+            if (txt.lowercase() in skipNames || txt.equals(slug, true)) return@mapNotNull null
+            val absStart = offset + nm.range.first
+            val absEnd = offset + nm.range.last
+            val gap = when {
+              absEnd < slugRelStart -> slugRelStart - absEnd
+              absStart > slugRelEnd -> absStart - slugRelEnd
+              else -> 0
+            }
+            Triple(gap, if (absStart >= slugRelEnd) 0 else 1, txt)
+          }
+          .sortedWith(compareBy<Triple<Int, Int, String>> { it.first }.thenBy { it.second })
+          .map { it.third }
+          .toList()
+
+      val name = findCandidateNames(searchScope, scopeOffset).firstOrNull()
+        ?: findCandidateNames(snippet, 0).firstOrNull()
+        ?: SourceParsers.stripTrailingSlugHash(slug)
+          .replace("-", " ")
+          .split(" ")
+          .filter { it.isNotBlank() }
+          .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
+          .takeIf { it.length >= 3 && it.lowercase() !in skipNames }
+        ?: continue
       val cover = coverFieldRegex.find(snippet)?.value
 
       results.add(
@@ -1544,12 +1701,12 @@ class OnlineMangaService(appContext: Context? = null) {
           totalChapters = 0
         )
       )
-      if (results.size >= 24) break
+      if (results.size >= maxResults) break
     }
     return results
   }
 
-  private fun parseAsuraCatalogHtml(html: String): List<MangaEntity> {
+  private fun parseAsuraCatalogHtml(html: String, maxResults: Int = 36): List<MangaEntity> {
     val results = mutableListOf<MangaEntity>()
     val seenSlugs = mutableSetOf<String>()
 
@@ -1569,7 +1726,7 @@ class OnlineMangaService(appContext: Context? = null) {
       val imgUrl = extractFirstImageUrl(innerHtml, "https://asuracomic.net")
         ?: extractFirstImageUrl(html.substring(nearbyStart, nearbyEnd), "https://asuracomic.net")
 
-      val title = extractBestTitleFromHtml(innerHtml, slug)
+      val title = extractBestTitleFromHtml(innerHtml, SourceParsers.stripTrailingSlugHash(slug))
       if (title.length < 2) continue
 
       val fullUrl = when {
@@ -1599,7 +1756,7 @@ class OnlineMangaService(appContext: Context? = null) {
           totalChapters = 0
         )
       )
-      if (results.size >= 24) break
+      if (results.size >= maxResults) break
     }
     return results
   }
@@ -1739,17 +1896,24 @@ class OnlineMangaService(appContext: Context? = null) {
     forceRetry: Boolean
   ): SourceCatalogUpdate {
     val notes = mutableListOf<String>()
+    val trimmed = query.trim()
+    val isSearch = trimmed.isNotBlank()
+    val parseCap = if (isSearch) 100 else 24
     var lastHttp = HttpGetResult(finalUrl = "https://mangamelon.com/")
 
+    fun finalizeMelon(items: List<MangaEntity>): List<MangaEntity> =
+      if (isSearch) SourceParsers.filterSearchCandidates(items, listOf(trimmed)) else items.take(24)
+
     // Tier 1a: Madara AJAX search POST when searching
-    if (query.isNotBlank()) {
+    if (isSearch) {
       val ajax = executePostForm(
         "https://mangamelon.com/wp-admin/admin-ajax.php",
-        mapOf("action" to "wp-manga-search-manga", "title" to query)
+        mapOf("action" to "wp-manga-search-manga", "title" to trimmed),
+        refererUrl = "https://mangamelon.com/"
       )
       lastHttp = ajax
       if (ajax.isOk) {
-        val ajaxParsed = SourceParsers.parseMangaMelonAjaxJson(ajax.body!!)
+        val ajaxParsed = finalizeMelon(SourceParsers.parseMangaMelonAjaxJson(ajax.body!!))
         if (ajaxParsed.isNotEmpty()) {
           return SourceCatalogUpdate(
             OnlineSource.MANGAMELON,
@@ -1771,8 +1935,8 @@ class OnlineMangaService(appContext: Context? = null) {
     }
 
     // Tier 1b: Direct HTML GET across candidate endpoints (stops immediately on Cloudflare challenge)
-    val candidateUrls = if (query.isNotBlank()) {
-      val enc = URLEncoder.encode(query, "UTF-8")
+    val candidateUrls = if (isSearch) {
+      val enc = URLEncoder.encode(trimmed, "UTF-8")
       listOf(
         "https://mangamelon.com/?s=$enc&post_type=wp-manga",
         "https://mangamelon.com/search?q=$enc",
@@ -1804,23 +1968,24 @@ class OnlineMangaService(appContext: Context? = null) {
           break
         }
         if (resp.isOk) {
-          val parsed = parseMangaMelonCatalogHtml(resp.body!!)
-          if (parsed.isNotEmpty()) {
+          val rawParsed = parseMangaMelonCatalogHtml(resp.body!!, maxResults = parseCap)
+          val matched = finalizeMelon(rawParsed)
+          if (matched.isNotEmpty()) {
             return SourceCatalogUpdate(
               OnlineSource.MANGAMELON,
-              parsed,
+              matched,
               SourceDiagnostic(
                 source = OnlineSource.MANGAMELON,
                 state = SourceFetchState.SUCCESS,
                 method = SourceFetchMethod.HTTP_HTML,
-                itemCount = parsed.size,
+                itemCount = matched.size,
                 httpStatus = resp.statusCode,
                 finalUrl = resp.finalUrl,
-                summary = "Loaded ${parsed.size} via HTML"
+                summary = "Loaded ${matched.size} via HTML"
               )
             )
           }
-          notes.add("0 parsed at ${u.substringAfter("mangamelon.com").ifBlank { "/" }}")
+          notes.add("${if (isSearch) "0 matched" else "0 parsed"} at ${u.substringAfter("mangamelon.com").ifBlank { "/" }}")
         } else {
           notes.add("${u.substringAfter("mangamelon.com").ifBlank { "/" }}: ${resp.errorMessage ?: "HTTP ${resp.statusCode ?: "?"}"}")
         }
@@ -1842,7 +2007,7 @@ class OnlineMangaService(appContext: Context? = null) {
     )
 
     // Tier 2: Behind-surface visible Chromium WebView extraction (selectors + generic portrait-card fallback)
-    val headlessTargets = if (query.isNotBlank()) {
+    val headlessTargets = if (isSearch) {
       listOf(candidateUrls[0], candidateUrls[1])
     } else if (page == 1) {
       listOf("https://mangamelon.com/", candidateUrls[1])
@@ -1855,25 +2020,27 @@ class OnlineMangaService(appContext: Context? = null) {
       val web = scraper.extractCatalog(
         url = targetUrl,
         extractorJs = SourceExtractionScripts.MELON_CATALOG_EXTRACT_JS,
-        minItems = if (query.isNotBlank()) 1 else 3,
+        minItems = if (isSearch) 1 else 3,
         timeoutMs = 18_000L,
-        forceRetry = forceRetry && idx == 0
+        forceRetry = forceRetry && idx == 0,
+        matchQuery = if (isSearch) trimmed else null
       )
       lastWeb = web
       val parsed = SourceExtractionScripts.mapExtractedCatalogObjects(OnlineSource.MANGAMELON, web.payload)
-      if (parsed.isNotEmpty()) {
+      val matched = finalizeMelon(parsed)
+      if (matched.isNotEmpty()) {
         return SourceCatalogUpdate(
           OnlineSource.MANGAMELON,
-          parsed,
+          matched,
           SourceDiagnostic(
             source = OnlineSource.MANGAMELON,
             state = SourceFetchState.SUCCESS,
             method = SourceFetchMethod.WEBVIEW_DOM,
-            itemCount = parsed.size,
+            itemCount = matched.size,
             httpStatus = web.httpStatus,
             finalUrl = web.finalUrl,
             pageTitle = web.pageTitle,
-            summary = "Loaded ${parsed.size} via browser"
+            summary = "Loaded ${matched.size} via browser"
           )
         )
       }
@@ -1881,33 +2048,52 @@ class OnlineMangaService(appContext: Context? = null) {
     }
 
     // Tier 3: Interactive search-form submission on mangamelon.com homepage if query URLs didn't match
-    if (query.isNotBlank() && !lastWeb.challengeDetected && !lastWeb.rendererCrashed) {
+    if (isSearch && !lastWeb.challengeDetected && !lastWeb.rendererCrashed) {
       val formWeb = scraper.extractCatalog(
         url = "https://mangamelon.com/",
         extractorJs = SourceExtractionScripts.MELON_CATALOG_EXTRACT_JS,
         minItems = 1,
         timeoutMs = 18_000L,
         forceRetry = false,
-        searchInputQuery = query
+        searchInputQuery = trimmed,
+        matchQuery = trimmed
       )
       lastWeb = formWeb
       val parsed = SourceExtractionScripts.mapExtractedCatalogObjects(OnlineSource.MANGAMELON, formWeb.payload)
-      if (parsed.isNotEmpty()) {
+      val matched = finalizeMelon(parsed)
+      if (matched.isNotEmpty()) {
         return SourceCatalogUpdate(
           OnlineSource.MANGAMELON,
-          parsed,
+          matched,
           SourceDiagnostic(
             source = OnlineSource.MANGAMELON,
             state = SourceFetchState.SUCCESS,
             method = SourceFetchMethod.WEBVIEW_DOM,
-            itemCount = parsed.size,
+            itemCount = matched.size,
             httpStatus = formWeb.httpStatus,
             finalUrl = formWeb.finalUrl,
             pageTitle = formWeb.pageTitle,
-            summary = "Loaded ${parsed.size} via site search"
+            summary = "Loaded ${matched.size} via site search"
           )
         )
       }
+    }
+
+    if (isSearch && !lastWeb.challengeDetected && !lastWeb.rendererCrashed && !lastWeb.timedOut) {
+      return SourceCatalogUpdate(
+        OnlineSource.MANGAMELON,
+        emptyList(),
+        SourceDiagnostic(
+          source = OnlineSource.MANGAMELON,
+          state = SourceFetchState.EMPTY,
+          method = SourceFetchMethod.WEBVIEW_DOM,
+          itemCount = 0,
+          httpStatus = lastWeb.httpStatus,
+          finalUrl = lastWeb.finalUrl,
+          summary = "No matching titles for \"$trimmed\"",
+          debugDetail = notes.joinToString("; ")
+        )
+      )
     }
 
     return SourceCatalogUpdate(
@@ -1917,7 +2103,7 @@ class OnlineMangaService(appContext: Context? = null) {
     )
   }
 
-  private fun parseMangaMelonCatalogHtml(html: String): List<MangaEntity> {
+  private fun parseMangaMelonCatalogHtml(html: String, maxResults: Int = 24): List<MangaEntity> {
     val anchorRegex = Regex(
       """<a[^>]+href=["']((?:https?://(?:www\.)?mangamelon\.com)?/(?:manga|series|comics?|titles?|manhwa|webtoon|read)/[^"'?#]+/?)["']([^>]*)>(.*?)</a>""",
       setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -1959,7 +2145,7 @@ class OnlineMangaService(appContext: Context? = null) {
       }
     }
 
-    return byUrl.values.take(24).map { acc ->
+    return byUrl.values.take(maxResults).map { acc ->
       val title = acc.title ?: acc.slug.replace("-", " ").replaceFirstChar { it.uppercase() }
       MangaEntity(
         id = "melon-${acc.slug.replace(Regex("[^a-zA-Z0-9_-]"), "-")}",
@@ -1985,66 +2171,190 @@ class OnlineMangaService(appContext: Context? = null) {
   private suspend fun fetchMangaMelonChapters(manga: MangaEntity): List<ChapterEntity> {
     val rawUrl = manga.sourceUrl ?: return emptyList()
     val seriesUrl = deriveSeriesUrl(rawUrl)
+    val seriesSlug = SourceParsers.slugFromSeriesUrl(seriesUrl)
 
+    var best = emptyList<ChapterEntity>()
     val html = executeGet(seriesUrl) ?: ""
-    var chapters = parseMadaraChapters(html, manga, "https://mangamelon.com", "MangaMelon")
+    if (html.isNotBlank()) {
+      best = SourceParsers.pickBestChapterList(
+        best,
+        parseMadaraChapters(html, manga, "https://mangamelon.com", "MangaMelon", seriesSlug)
+      )
+    }
 
-    if (chapters.isEmpty()) {
+    // Never stop early at a single "Read First" / "Latest" teaser link — try Madara AJAX endpoints
+    // whenever fewer than 10 chapters are present in the initial SSR HTML.
+    if (best.size < 10) {
       val ajaxUrl = seriesUrl.trimEnd('/') + "/ajax/chapters/"
-      val postHtml = executePostEmpty(ajaxUrl)
+      val postHtml = executePostEmpty(ajaxUrl, refererUrl = seriesUrl)
       if (!postHtml.isNullOrBlank()) {
-        chapters = parseMadaraChapters(postHtml, manga, "https://mangamelon.com", "MangaMelon")
+        best = SourceParsers.pickBestChapterList(
+          best,
+          parseMadaraChapters(postHtml, manga, "https://mangamelon.com", "MangaMelon", seriesSlug)
+        )
       }
     }
 
-    if (chapters.isNotEmpty()) return chapters
+    if (best.size < 10) {
+      val postId = SourceParsers.extractWordPressPostId(html)
+      if (postId != null) {
+        val wpAjax = executePostForm(
+          url = "https://mangamelon.com/wp-admin/admin-ajax.php",
+          params = mapOf("action" to "manga_get_chapters", "manga" to postId),
+          refererUrl = seriesUrl,
+          useFastClient = false
+        )
+        if (wpAjax.isOk) {
+          best = SourceParsers.pickBestChapterList(
+            best,
+            parseMadaraChapters(wpAjax.body!!, manga, "https://mangamelon.com", "MangaMelon", seriesSlug)
+          )
+        }
+      }
+    }
 
-    val scraper = headlessScraper ?: return emptyList()
-    val json = scraper.extractJson(
-      url = seriesUrl,
-      jsScript = HeadlessWebScraper.MELON_CHAPTERS_EXTRACT_JS,
-      minReadyCheckJs = HeadlessWebScraper.MELON_CHAPTERS_READY_JS,
-      timeoutMs = 14_000L
-    ) ?: return emptyList()
+    if (best.size < 10) {
+      val scraper = headlessScraper
+      if (scraper != null) {
+        val json = scraper.extractJson(
+          url = seriesUrl,
+          jsScript = SourceExtractionScripts.MELON_CHAPTERS_EXTRACT_JS,
+          minReadyCheckJs = SourceExtractionScripts.MELON_CHAPTERS_READY_JS,
+          timeoutMs = 20_000L,
+          prepareJs = SourceExtractionScripts.MELON_CHAPTERS_PREPARE_JS,
+          countJs = SourceExtractionScripts.MELON_CHAPTERS_COUNT_JS
+        )
+        if (!json.isNullOrBlank()) {
+          val webChapters = parseExtractedChaptersPayload(json, manga, "MangaMelon", seriesSlug)
+          best = SourceParsers.pickBestChapterList(best, webChapters)
+        }
+      }
+    }
 
-    return parseExtractedChaptersPayload(json, manga, "MangaMelon")
+    return best.sortedBy { it.chapterNumber }
   }
 
-  private fun parseMadaraChapters(
+  private fun isGenericReadButtonTitle(title: String): Boolean {
+    val low = title.trim().lowercase(Locale.ROOT)
+    return low.isBlank() || low in setOf(
+      "read", "read first", "read last", "read now", "first", "last", "latest", "start reading", "continue"
+    )
+  }
+
+  private fun isNonChapterUrl(url: String): Boolean {
+    val low = url.lowercase(Locale.ROOT)
+    return low.contains("/genre/") ||
+      low.contains("/tag/") ||
+      low.contains("/author/") ||
+      low.contains("/artist/") ||
+      low.contains("/login") ||
+      low.contains("/register") ||
+      low.contains("/comment") ||
+      low.contains("/feed") ||
+      low.contains("/wp-admin") ||
+      low.endsWith(".jpg") ||
+      low.endsWith(".jpeg") ||
+      low.endsWith(".png") ||
+      low.endsWith(".webp") ||
+      low.endsWith(".gif") ||
+      low.endsWith(".css") ||
+      low.endsWith(".js")
+  }
+
+  internal fun parseMadaraChapters(
     html: String,
     manga: MangaEntity,
     baseOrigin: String,
-    sourceLabel: String
+    sourceLabel: String,
+    seriesSlug: String = ""
   ): List<ChapterEntity> {
+    if (html.isBlank()) return emptyList()
     val chapterRegex = Regex(
-      """<a[^>]+href=["']([^"']*?(?:chapter|ch[-_])\d*[^"']*)["'][^>]*>(.*?)</a>""",
+      """<a[^>]+href=["']([^"']*?(?:chapters?|chap|ch[-_/]|episodes?|ep[-_/])[^"']*)["'][^>]*>(.*?)</a>""",
       setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
     )
-    val seen = mutableSetOf<String>()
-    val list = mutableListOf<ChapterEntity>()
-    for (m in chapterRegex.findAll(html)) {
-      val rawHref = m.groupValues[1].trim()
-      if (rawHref.startsWith("#") || rawHref.startsWith("javascript:", true)) continue
-      val href = normalizeUrl(rawHref, baseOrigin)
-      if (!seen.add(href)) continue
-      val text = decodeHtml(stripHtml(m.groupValues[2])).ifBlank { href.trimEnd('/').substringAfterLast('/') }
-      val chNum = Regex("""(\d+(?:\.\d+)?)""").find(text)?.groupValues?.get(1)?.toFloatOrNull()
-        ?: Regex("""(\d+(?:\.\d+)?)""").find(href.substringAfterLast("chapter"))?.groupValues?.get(1)?.toFloatOrNull()
-        ?: (list.size + 1).toFloat()
+    val rawPairs = mutableListOf<Pair<String, String>>()
+    val seenUrls = mutableSetOf<String>()
 
-      list.add(
-        ChapterEntity(
-          id = "${manga.id}-ch-${href.hashCode().toUInt()}",
-          mangaId = manga.id,
-          chapterNumber = chNum,
-          title = text.take(80),
-          pageCount = 20,
-          releaseDate = sourceLabel,
-          sourceUrl = href
-        )
-      )
+    fun addCandidate(rawHref: String, innerHtml: String) {
+      val trimmedHref = rawHref.trim()
+      if (trimmedHref.isBlank() || trimmedHref.startsWith("#") || trimmedHref.startsWith("javascript:", true)) return
+      val href = normalizeUrl(trimmedHref, baseOrigin).substringBefore('?').substringBefore('#').trimEnd('/')
+      if (isNonChapterUrl(href) || !seenUrls.add(href)) return
+      val innerText = decodeHtml(stripHtml(innerHtml)).trim()
+      val text = innerText.ifBlank { href.substringAfterLast('/') }
+      rawPairs.add(href to text)
     }
-    return list.distinctBy { it.chapterNumber }.sortedBy { it.chapterNumber }
+
+    for (m in chapterRegex.findAll(html)) {
+      addCandidate(m.groupValues[1], m.groupValues[2])
+    }
+
+    if (rawPairs.size < 3 && seriesSlug.isNotBlank()) {
+      val escapedSlug = Regex.escape(seriesSlug)
+      val slugNumRegex = Regex(
+        """<a[^>]+href=["']([^"']*?/$escapedSlug/(\d[^"'/?#]*)/?)["'][^>]*>(.*?)</a>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+      )
+      for (m in slugNumRegex.findAll(html)) {
+        addCandidate(m.groupValues[1], m.groupValues[3])
+      }
+    }
+
+    return buildNormalizedChapterList(rawPairs, manga, sourceLabel, seriesSlug)
+  }
+
+  private fun buildNormalizedChapterList(
+    rawPairs: List<Pair<String, String>>,
+    manga: MangaEntity,
+    releaseLabel: String,
+    seriesSlug: String
+  ): List<ChapterEntity> {
+    if (rawPairs.isEmpty()) return emptyList()
+    val slugLower = seriesSlug.trim().lowercase(Locale.ROOT)
+    val scoped = if (slugLower.length >= 3) {
+      val sameSeries = rawPairs.filter { (url, _) -> url.lowercase(Locale.ROOT).contains("/$slugLower/") }
+      if (sameSeries.isNotEmpty()) sameSeries else rawPairs
+    } else {
+      rawPairs
+    }
+
+    val parsedWithNums = scoped.map { (url, text) ->
+      Triple(url, text, SourceParsers.extractChapterNumber(url, text))
+    }
+    val usedNumbers = parsedWithNums.mapNotNull { it.third }.toMutableSet()
+    var nextFallback = 1
+    val byNumber = linkedMapOf<Float, ChapterEntity>()
+
+    for ((url, rawText, extractedNum) in parsedWithNums) {
+      val chNum = extractedNum ?: run {
+        while (nextFallback.toFloat() in usedNumbers) nextFallback++
+        val assigned = nextFallback.toFloat()
+        usedNumbers.add(assigned)
+        nextFallback++
+        assigned
+      }
+      val cleanedText = rawText.replace(Regex("""\s+"""), " ").trim()
+      val displayTitle = when {
+        cleanedText.isBlank() || isGenericReadButtonTitle(cleanedText) -> "Chapter ${formatChapterNum(chNum)}"
+        cleanedText.length > 80 -> "Chapter ${formatChapterNum(chNum)}"
+        else -> cleanedText
+      }
+      val candidate = ChapterEntity(
+        id = "${manga.id}-ch-${url.hashCode().toUInt()}",
+        mangaId = manga.id,
+        chapterNumber = chNum,
+        title = displayTitle,
+        pageCount = 20,
+        releaseDate = releaseLabel,
+        sourceUrl = url
+      )
+      val existing = byNumber[chNum]
+      if (existing == null || (isGenericReadButtonTitle(existing.title) && !isGenericReadButtonTitle(cleanedText))) {
+        byNumber[chNum] = candidate
+      }
+    }
+    return byNumber.values.sortedBy { it.chapterNumber }
   }
 
   private suspend fun fetchMangaMelonChapterPages(chapterUrl: String): List<String> {
@@ -2105,38 +2415,22 @@ class OnlineMangaService(appContext: Context? = null) {
   private fun parseExtractedChaptersPayload(
     json: String,
     manga: MangaEntity,
-    releaseLabel: String
+    releaseLabel: String,
+    seriesSlug: String = ""
   ): List<ChapterEntity> {
     return try {
       val obj = JSONObject(json)
       val arr = obj.optJSONArray("chapters") ?: return emptyList()
-      val list = mutableListOf<ChapterEntity>()
+      val rawPairs = mutableListOf<Pair<String, String>>()
       val seenUrls = mutableSetOf<String>()
       for (i in 0 until arr.length()) {
         val chObj = arr.optJSONObject(i) ?: continue
-        val url = chObj.optString("url").trim()
-        if (url.isBlank() || !seenUrls.add(url)) continue
-        val rawTitle = chObj.optString("title").trim()
-        val chNum = Regex("""(\d+(?:\.\d+)?)""").find(url.substringAfterLast("chapter", ""))?.groupValues?.get(1)?.toFloatOrNull()
-          ?: Regex("""(\d+(?:\.\d+)?)""").find(rawTitle)?.groupValues?.get(1)?.toFloatOrNull()
-          ?: (i + 1).toFloat()
-
-        val displayTitle = rawTitle.takeIf { it.isNotBlank() && it.length < 80 }
-          ?: "Chapter ${formatChapterNum(chNum)}"
-
-        list.add(
-          ChapterEntity(
-            id = "${manga.id}-ch-${url.hashCode().toUInt()}",
-            mangaId = manga.id,
-            chapterNumber = chNum,
-            title = displayTitle,
-            pageCount = 20,
-            releaseDate = releaseLabel,
-            sourceUrl = url
-          )
-        )
+        val url = optNonNullString(chObj, "url").substringBefore('?').substringBefore('#').trimEnd('/')
+        if (url.isBlank() || isNonChapterUrl(url) || !seenUrls.add(url)) continue
+        val rawTitle = optNonNullString(chObj, "title")
+        rawPairs.add(url to rawTitle)
       }
-      list.distinctBy { it.chapterNumber }.sortedBy { it.chapterNumber }
+      buildNormalizedChapterList(rawPairs, manga, releaseLabel, seriesSlug)
     } catch (_: Exception) {
       emptyList()
     }
@@ -2224,17 +2518,30 @@ class OnlineMangaService(appContext: Context? = null) {
     }
   }
 
-  private fun executePostForm(url: String, params: Map<String, String>): HttpGetResult {
+  private fun originOf(url: String?): String? {
+    if (url.isNullOrBlank()) return null
+    return Regex("""^(https?://[^/]+)""", RegexOption.IGNORE_CASE).find(url)?.groupValues?.get(1)
+  }
+
+  private fun executePostForm(
+    url: String,
+    params: Map<String, String>,
+    refererUrl: String? = null,
+    useFastClient: Boolean = true
+  ): HttpGetResult {
     return try {
       val formBuilder = FormBody.Builder()
       params.forEach { (k, v) -> formBuilder.add(k, v) }
-      val req = Request.Builder()
+      val reqBuilder = Request.Builder()
         .url(url)
         .header("X-Requested-With", "XMLHttpRequest")
-        .header("Accept", "application/json, text/javascript, */*; q=0.01")
-        .post(formBuilder.build())
-        .build()
-      fastCatalogClient.newCall(req).execute().use { resp ->
+        .header("Accept", "application/json, text/html, text/javascript, */*; q=0.01")
+      if (!refererUrl.isNullOrBlank()) {
+        reqBuilder.header("Referer", refererUrl)
+        originOf(refererUrl)?.let { reqBuilder.header("Origin", it) }
+      }
+      val callClient = if (useFastClient) fastCatalogClient else client
+      callClient.newCall(reqBuilder.post(formBuilder.build()).build()).execute().use { resp ->
         val body = resp.body?.string()
         val isCf = SourceParsers.isChallengeHtml(body, resp.code)
         HttpGetResult(
@@ -2320,37 +2627,51 @@ class OnlineMangaService(appContext: Context? = null) {
     )
   }
 
-  private fun executePostEmpty(url: String): String? {
+  private fun executePostEmpty(url: String, refererUrl: String? = null): String? {
     return try {
-      val req = Request.Builder()
+      val reqBuilder = Request.Builder()
         .url(url)
+        .header("X-Requested-With", "XMLHttpRequest")
+        .header("Accept", "text/html, */*; q=0.01")
+      if (!refererUrl.isNullOrBlank()) {
+        reqBuilder.header("Referer", refererUrl)
+        originOf(refererUrl)?.let { reqBuilder.header("Origin", it) }
+      }
+      val req = reqBuilder
         .post("".toRequestBody("application/x-www-form-urlencoded".toMediaType()))
         .build()
       client.newCall(req).execute().use { resp ->
         if (!resp.isSuccessful) return null
-        resp.body?.string()
+        val body = resp.body?.string()
+        if (SourceParsers.isChallengeHtml(body, resp.code)) null else body
       }
     } catch (e: Exception) {
       null
     }
   }
 
-  private fun extractLocalizedString(obj: JSONObject?): String? {
-    if (obj == null) return null
-    val en = obj.optString("en", "").trim()
-    if (en.isNotBlank()) return en
-    val enUs = obj.optString("en-us", "").trim()
-    if (enUs.isNotBlank()) return enUs
-    val jaRo = obj.optString("ja-ro", "").trim()
-    if (jaRo.isNotBlank()) return jaRo
-    val koRo = obj.optString("ko-ro", "").trim()
-    if (koRo.isNotBlank()) return koRo
+  private fun optNonNullString(obj: JSONObject?, key: String): String {
+    if (obj == null || obj.isNull(key)) return ""
+    val raw = obj.optString(key, "").trim()
+    return if (raw.equals("null", ignoreCase = true)) "" else raw
+  }
+
+  private fun jsonObjectToStringMap(obj: JSONObject?): Map<String, String> {
+    if (obj == null) return emptyMap()
+    val out = LinkedHashMap<String, String>()
     val keys = obj.keys()
     while (keys.hasNext()) {
-      val v = obj.optString(keys.next(), "").trim()
-      if (v.isNotBlank()) return v
+      val k = keys.next()
+      val v = optNonNullString(obj, k)
+      if (v.isNotBlank()) out[k.lowercase(Locale.ROOT)] = v
     }
-    return null
+    return out
+  }
+
+  private fun extractLocalizedString(obj: JSONObject?): String? {
+    if (obj == null) return null
+    val map = jsonObjectToStringMap(obj)
+    return map["en"] ?: map["en-us"] ?: map["en-gb"] ?: map["ja-ro"] ?: map["ko-ro"] ?: map.values.firstOrNull()
   }
 
   private fun isUiOrJunkImage(url: String): Boolean {
@@ -2828,13 +3149,20 @@ class OnlineMangaService(appContext: Context? = null) {
       val q = query.trim().lowercase(Locale.ROOT)
       if (q.isEmpty()) return 0
       val titleLower = manga.title.lowercase(Locale.ROOT)
-      val altLower = manga.altTitle.lowercase(Locale.ROOT)
+      val altLower = manga.altTitle.split(Regex("[•|,;/]"))
+        .map { it.trim() }
+        .filter { it.isNotBlank() && !isBoilerplateAltText(it) }
+        .joinToString(" ")
+        .lowercase(Locale.ROOT)
       val synopsisLower = if (isBoilerplateSynopsis(manga.synopsis)) "" else manga.synopsis.lowercase(Locale.ROOT)
-      val metaLower = "${manga.genres} ${manga.author}".lowercase(Locale.ROOT)
+      val authorClean = manga.author.trim().takeUnless {
+        it.lowercase(Locale.ROOT) in setOf("asura scans", "mangamelon", "mangapill", "weebcentral", "mangadex creator", "author")
+      }.orEmpty()
+      val metaLower = "${manga.genres} $authorClean".lowercase(Locale.ROOT)
 
       val qCompact = normalizeSearchText(q)
       val titleCompact = normalizeSearchText(manga.title)
-      val altCompact = normalizeSearchText(manga.altTitle)
+      val altCompact = normalizeSearchText(altLower)
 
       val meaningfulTokens = q.split(Regex("\\s+"))
         .map { it.trim() }
@@ -2852,9 +3180,9 @@ class OnlineMangaService(appContext: Context? = null) {
           titleLower.contains(it) || altLower.contains(it) || synopsisLower.contains(it)
         } -> 320
         metaLower.contains(q) -> 240
-        meaningfulTokens.size >= 2 && meaningfulTokens.count {
-          titleLower.contains(it) || altLower.contains(it) || synopsisLower.contains(it) || metaLower.contains(it)
-        } >= (meaningfulTokens.size + 1) / 2 -> 180
+        meaningfulTokens.size >= 3 && meaningfulTokens.count {
+          titleLower.contains(it) || altLower.contains(it) || synopsisLower.contains(it)
+        } >= (meaningfulTokens.size * 2 + 2) / 3 -> 180
         meaningfulTokens.size == 1 && (
           titleLower.contains(meaningfulTokens.first()) ||
             altLower.contains(meaningfulTokens.first()) ||
@@ -2898,7 +3226,10 @@ class OnlineMangaService(appContext: Context? = null) {
       if (asuraIdx > 0) {
         return trimmed.substring(0, asuraIdx)
       }
-      val madaraRegex = Regex("""^(https?://[^/]+/(?:manga|series|comic)/[^/]+)/.*$""", RegexOption.IGNORE_CASE)
+      val madaraRegex = Regex(
+        """^(https?://[^/]+/(?:manga|series|comics?|manhwa|manhua|webtoon|titles?|read|work|book)/[^/]+)/.*$""",
+        RegexOption.IGNORE_CASE
+      )
       val m = madaraRegex.find(trimmed)
       if (m != null) {
         return m.groupValues[1]

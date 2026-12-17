@@ -132,6 +132,12 @@ interface MangaDao {
   @Insert(onConflict = OnConflictStrategy.REPLACE)
   suspend fun insertHistory(history: HistoryEntity)
 
+  @Query("SELECT * FROM reading_history WHERE mangaId = :mangaId AND chapterId = :chapterId ORDER BY readTimestamp DESC LIMIT 1")
+  suspend fun getHistoryForChapterSync(mangaId: String, chapterId: String): HistoryEntity?
+
+  @Query("UPDATE reading_history SET page = :page, readTimestamp = :timestamp WHERE id = :historyId")
+  suspend fun updateHistoryProgress(historyId: Long, page: Int, timestamp: Long)
+
   @Query("DELETE FROM reading_history WHERE id = :historyId")
   suspend fun deleteHistoryById(historyId: Long)
 

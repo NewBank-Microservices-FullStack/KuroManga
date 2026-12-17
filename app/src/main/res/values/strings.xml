@@ -7,4 +7,24 @@
     <string name="app_updates_download_apk">Download APK</string>
     <string name="app_updates_view_release">View Release</string>
     <string name="app_updates_later">Later</string>
+    <string name="voice_reader_title">Voice Reader &amp; Cast</string>
+    <string name="voice_reader_toggle_cd">Toggle voice reader</string>
+    <string name="voice_reader_prev_line_cd">Previous dialogue line</string>
+    <string name="voice_reader_play_cd">Play voice reader</string>
+    <string name="voice_reader_pause_cd">Pause voice reader</string>
+    <string name="voice_reader_next_line_cd">Next dialogue line</string>
+    <string name="voice_reader_stop_cd">Stop voice reader</string>
+    <string name="voice_reader_settings_cd">Voice reader settings</string>
+    <string name="voice_reader_sample_notice">Sample dialogue — switch to Offline OCR or enable Firebase</string>
+    <string name="voice_reader_tts_settings">TTS Settings</string>
+    <string name="voice_reader_install_voices">Download Offline Voices</string>
+    <string name="voice_reader_switch_tts">Use Android TTS</string>
+    <string name="voice_reader_switch_ocr">Use Offline OCR</string>
+    <string name="voice_reader_retry">Retry</string>
+    <string name="voice_reader_dialogue_source_title">Bubble Reader</string>
+    <string name="voice_reader_free_engines_title">Get Free Offline Voice Engines</string>
+    <string name="voice_reader_custom_server_title">Custom Free / Local TTS Server</string>
+    <string name="voice_reader_custom_server_test">Test Voice</string>
+    <string name="voice_reader_browse_voices">Browse Installed Voices</string>
+    <string name="voice_reader_ocr_badge">Offline OCR</string>
 </resources>

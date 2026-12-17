@@ -14,6 +14,8 @@ import com.example.data.model.OnlineSource
 import com.example.data.model.PageTransitionStyle
 import com.example.data.model.ReaderBackground
 import com.example.data.model.ReaderMode
+import com.example.data.model.ReaderProgressHelper
+import com.example.data.model.ReaderSeekRequest
 import com.example.data.model.ReadingStats
 import com.example.data.model.TargetLanguage
 import com.example.data.remote.AppUpdateChecker
@@ -30,10 +32,18 @@ import com.example.data.remote.SourceVerifyRequest
 import com.example.data.repository.MangaRepository
 import com.example.data.repository.SyncStatus
 import com.example.recommendation.RecommendationEngine
+import com.example.voice.VoiceEngineMode
+import com.example.voice.VoiceReaderController
+import com.example.voice.VoiceReaderSettings
+import com.example.voice.VoiceReaderUiState
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -203,6 +213,33 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   private val _readerCurrentPage = MutableStateFlow(1)
   val readerCurrentPage: StateFlow<Int> = _readerCurrentPage.asStateFlow()
 
+  private val _readerOpenToken = MutableStateFlow(0L)
+  val readerOpenToken: StateFlow<Long> = _readerOpenToken.asStateFlow()
+
+  private val _readerSeekRequest = MutableStateFlow<ReaderSeekRequest?>(null)
+  val readerSeekRequest: StateFlow<ReaderSeekRequest?> = _readerSeekRequest.asStateFlow()
+
+  private val _isResolvingReaderTarget = MutableStateFlow(false)
+  val isResolvingReaderTarget: StateFlow<Boolean> = _isResolvingReaderTarget.asStateFlow()
+
+  private val _isRestoringReaderPage = MutableStateFlow(false)
+  val isRestoringReaderPage: StateFlow<Boolean> = _isRestoringReaderPage.asStateFlow()
+
+  private var seekTokenCounter = 0L
+  private var openReaderJob: Job? = null
+  private var progressSaveJob: Job? = null
+  private var pendingProgressSave: PendingProgressSave? = null
+
+  private val voiceReaderController = VoiceReaderController(
+    context = application.applicationContext,
+    scope = viewModelScope,
+    onSeekToPage = { page, fractionY ->
+      seekReaderPage(page = page, scrollFractionY = fractionY, saveImmediately = false)
+    },
+    onRequestNextChapter = { nextChapter() }
+  )
+  val voiceReaderState: StateFlow<VoiceReaderUiState> = voiceReaderController.uiState
+
   // Data streams from repository (exclude any legacy LOCAL seed or retired COMICK rows)
   val allMangas: StateFlow<List<MangaEntity>> = repository.allManga
     .map { list -> list.filterNot { it.sourceName.equals("LOCAL", true) || it.sourceName.equals("COMICK", true) } }
@@ -322,9 +359,16 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   val currentReaderChapter: StateFlow<ChapterEntity?> = combine(
     chaptersForSelected,
-    _selectedChapterId
-  ) { chapters, chId ->
-    chapters.find { it.id == chId } ?: chapters.firstOrNull()
+    _selectedMangaId,
+    _selectedChapterId,
+    _isResolvingReaderTarget
+  ) { chapters, mangaId, chId, resolving ->
+    if (resolving || mangaId == null) {
+      null
+    } else {
+      val owned = chapters.filter { it.mangaId == mangaId }
+      if (chId != null) owned.find { it.id == chId } else owned.firstOrNull()
+    }
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
   val hasNextChapter: StateFlow<Boolean> = combine(
@@ -371,22 +415,26 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // Automatically load chapter pages + prefetch next chapter whenever active chapter identity/URL changes
+    // Automatically load chapter pages + prefetch next chapter whenever active chapter identity/open token changes
     viewModelScope.launch {
-      currentReaderChapter
+      combine(currentReaderChapter, _readerOpenToken) { chapter, token -> chapter to token }
         .distinctUntilChanged { old, new ->
-          old?.id == new?.id && old?.sourceUrl == new?.sourceUrl
+          old.first?.id == new.first?.id &&
+            old.first?.sourceUrl == new.first?.sourceUrl &&
+            old.second == new.second
         }
-        .collectLatest { chapter ->
+        .collectLatest { (chapter, _) ->
           if (chapter == null) {
             _activeChapterPages.value = emptyList()
             _readerPageError.value = null
             _isLoadingPages.value = false
             return@collectLatest
           }
-          val isOnline = !chapter.sourceUrl.isNullOrBlank() || !chapter.pageUrlsJson.isNullOrBlank()
-          if (isOnline) {
-            val ownerManga = selectedManga.value
+          val hasExternalOrLocalPages = !chapter.sourceUrl.isNullOrBlank() ||
+            !chapter.pageUrlsJson.isNullOrBlank() ||
+            chapter.isDownloaded
+          if (hasExternalOrLocalPages) {
+            val ownerManga = selectedManga.value ?: repository.getMangaByIdSync(chapter.mangaId)
             _isLoadingPages.value = true
             _readerPageError.value = null
             val urls = repository.loadChapterPageUrls(
@@ -413,6 +461,31 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
             _isLoadingPages.value = false
           }
         }
+    }
+
+    // Keep Voice Reader synced with the active manga, chapter, pages, and reading direction
+    viewModelScope.launch {
+      combine(
+        selectedManga,
+        currentReaderChapter,
+        activeChapterPages,
+        readerMode
+      ) { manga, chapter, pages, mode ->
+        VoiceContextSnapshot(manga, chapter, pages, mode)
+      }.collect { snap ->
+        val total = if (snap.pages.isNotEmpty()) {
+          snap.pages.size
+        } else {
+          snap.chapter?.pageCount?.coerceAtLeast(1) ?: 1
+        }
+        voiceReaderController.updateChapterContext(
+          manga = snap.manga,
+          chapter = snap.chapter,
+          pageUrls = snap.pages,
+          totalPages = total,
+          readerMode = snap.mode
+        )
+      }
     }
   }
 
@@ -659,9 +732,20 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     if (mangas.isEmpty()) return
 
     val querySnapshot = _searchQuery.value.trim()
+    val matched = if (querySnapshot.isNotBlank()) {
+      SourceParsers.filterSearchCandidates(mangas, listOf(querySnapshot))
+    } else {
+      mangas
+    }
     viewModelScope.launch {
       repository.saveCapturedCatalogMangas(mangas)
-      _liveResultIds.update { it + mangas.map { m -> m.id }.toSet() }
+      if (querySnapshot.isNotBlank() && matched.isEmpty()) {
+        dismissedVerifySources.add(source)
+        _catalogStatusMessage.value = "Verified ${source.displayName} • retrying \"$querySnapshot\"..."
+        retrySingleSource(source)
+        return@launch
+      }
+      _liveResultIds.update { it + matched.map { m -> m.id }.toSet() }
       _lastFetchedQuery.value = querySnapshot
       _sourceDiagnostics.update { current ->
         current + (
@@ -669,15 +753,15 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
             source = source,
             state = SourceFetchState.SUCCESS,
             method = SourceFetchMethod.VERIFY_POPUP,
-            itemCount = mangas.size,
+            itemCount = matched.size,
             httpStatus = 200,
             finalUrl = finalUrl,
-            summary = "Captured ${mangas.size} titles via verify popup",
+            summary = "Captured ${matched.size} titles via verify popup",
             updatedAtMs = System.currentTimeMillis()
           )
           )
       }
-      _catalogStatusMessage.value = "Verified ${source.displayName} • ${mangas.size} titles loaded"
+      _catalogStatusMessage.value = "Verified ${source.displayName} • ${matched.size} titles loaded"
       if (querySnapshot.isBlank() &&
         (source == OnlineSource.ASURA || source == OnlineSource.MANGAMELON)
       ) {
@@ -799,12 +883,18 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   // Navigation Actions
   fun navigateTo(screen: AppScreen) {
     if (_currentScreen.value != screen) {
+      if (_currentScreen.value == AppScreen.READER) {
+        onReaderExit()
+      }
       screenHistory.add(_currentScreen.value)
       _currentScreen.value = screen
     }
   }
 
   fun navigateBack(): Boolean {
+    if (_currentScreen.value == AppScreen.READER) {
+      onReaderExit()
+    }
     if (screenHistory.isNotEmpty()) {
       _currentScreen.value = screenHistory.removeAt(screenHistory.lastIndex)
       return true
@@ -847,12 +937,18 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
       return
     }
     viewModelScope.launch {
+      flushPendingProgressSave()
+      voiceReaderController.stop()
       val (mangaId, chapterId) = repository.saveExtractedWebChapter(title, pageUrl, pageUrls)
+      _isResolvingReaderTarget.value = false
+      _isRestoringReaderPage.value = true
+      _readerSeekRequest.value = null
       _selectedMangaId.value = mangaId
       _selectedChapterId.value = chapterId
       _readerCurrentPage.value = 1
       _activeChapterPages.value = pageUrls
       _readerPageError.value = null
+      _readerOpenToken.update { it + 1 }
       navigateTo(AppScreen.READER)
     }
   }
@@ -920,26 +1016,55 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
-  fun openReader(mangaId: String, chapterId: String? = null, initialPage: Int = 1) {
-    _selectedMangaId.value = mangaId
-    _selectedChapterId.value = chapterId
+  fun openReader(mangaId: String, chapterId: String? = null, initialPage: Int? = null) {
+    flushPendingProgressSave()
+    voiceReaderController.stop()
+    openReaderJob?.cancel()
+
+    _isResolvingReaderTarget.value = true
+    _isRestoringReaderPage.value = true
+    _isLoadingChapters.value = true
+    _isLoadingPages.value = true
     _activeChapterPages.value = emptyList()
     _readerPageError.value = null
     _readerStatusMessage.value = null
-    _readerCurrentPage.value = initialPage
+    _readerSeekRequest.value = null
+    _selectedMangaId.value = mangaId
+    _selectedChapterId.value = chapterId
     navigateTo(AppScreen.READER)
 
-    viewModelScope.launch {
-      _isLoadingChapters.value = true
+    openReaderJob = viewModelScope.launch {
+      val manga = repository.getMangaByIdSync(mangaId)
       val chapters = repository.ensureChaptersLoaded(mangaId)
-      _isLoadingChapters.value = false
 
-      if (_selectedChapterId.value == null || chapters.none { it.id == _selectedChapterId.value }) {
-        val targetChapterId = chapterId
-          ?: chapters.find { !it.isRead }?.id
-          ?: chapters.firstOrNull()?.id
-        _selectedChapterId.value = targetChapterId
+      val targetChapter = chapters.find { it.id == chapterId }
+        ?: chapters.find { it.id == manga?.lastReadChapterId }
+        ?: chapters.find { !it.isRead }
+        ?: chapters.firstOrNull()
+
+      val resolvedPage = if (targetChapter != null) {
+        ReaderProgressHelper.resolveResumePage(
+          requestedPage = initialPage,
+          targetChapterId = targetChapter.id,
+          targetChapterReadProgress = targetChapter.readProgressPage,
+          targetChapterIsRead = targetChapter.isRead,
+          targetChapterPageCount = targetChapter.pageCount,
+          mangaLastReadChapterId = manga?.lastReadChapterId,
+          mangaLastReadPage = manga?.lastReadPage ?: 1
+        )
+      } else {
+        (initialPage ?: 1).coerceAtLeast(1)
       }
+
+      _readerCurrentPage.value = resolvedPage
+      _selectedChapterId.value = targetChapter?.id
+      _readerOpenToken.update { it + 1 }
+      _isLoadingChapters.value = false
+      if (targetChapter == null) {
+        _isLoadingPages.value = false
+        _isRestoringReaderPage.value = false
+      }
+      _isResolvingReaderTarget.value = false
     }
   }
 
@@ -1044,8 +1169,13 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
           chapters.firstOrNull()
         }
         if (matching != null) {
+          flushPendingProgressSave()
+          voiceReaderController.stop()
+          _isRestoringReaderPage.value = true
+          _readerSeekRequest.value = null
           _selectedChapterId.value = matching.id
           _readerCurrentPage.value = 1
+          _readerOpenToken.update { it + 1 }
           val updatedManga = repository.getMangaById(mangaId).first()
           _isLoadingPages.value = true
           _readerPageError.value = null
@@ -1075,22 +1205,133 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  fun onReaderRestoreComplete(restoredPage: Int) {
+    val total = activeEffectiveTotalPages()
+    _readerCurrentPage.value = ReaderProgressHelper.clampPage(restoredPage, total)
+    _isRestoringReaderPage.value = false
+  }
+
+  /**
+   * Programmatic seek triggered by the page slider release, Prev/Next Page buttons,
+   * or the Voice Reader auto-turn / scroll-to-bubble actions.
+   */
+  fun seekReaderPage(page: Int, scrollFractionY: Float? = null, saveImmediately: Boolean = false) {
+    val total = activeEffectiveTotalPages()
+    val clamped = ReaderProgressHelper.clampPage(page, total)
+    _readerCurrentPage.value = clamped
+    seekTokenCounter += 1L
+    _readerSeekRequest.value = ReaderSeekRequest(
+      page = clamped,
+      token = seekTokenCounter,
+      scrollFractionY = scrollFractionY
+    )
+    if (saveImmediately) {
+      snapshotAndScheduleProgressSave(clamped, immediate = true)
+    } else {
+      snapshotAndScheduleProgressSave(clamped, immediate = false)
+    }
+  }
+
+  /**
+   * Passive page update reported while the user naturally scrolls or swipes.
+   * Ignored while resolving the initial chapter or restoring the saved page so
+   * mount-time emissions never overwrite saved history with page 1.
+   */
   fun updateReaderPage(page: Int) {
-    _readerCurrentPage.value = page
+    if (_isResolvingReaderTarget.value || _isRestoringReaderPage.value || _isLoadingChapters.value || _isLoadingPages.value) {
+      return
+    }
+    val total = activeEffectiveTotalPages()
+    val clamped = ReaderProgressHelper.clampPage(page, total)
+    if (_readerCurrentPage.value == clamped && pendingProgressSave == null) {
+      return
+    }
+    _readerCurrentPage.value = clamped
+    snapshotAndScheduleProgressSave(clamped, immediate = false)
+  }
+
+  fun onReaderExit() {
+    flushPendingProgressSave()
+    voiceReaderController.stop()
+  }
+
+  private fun activeEffectiveTotalPages(): Int {
+    val chapter = currentReaderChapter.value
+    val urls = _activeChapterPages.value
+    return if (urls.isNotEmpty()) urls.size else (chapter?.pageCount ?: 1).coerceAtLeast(1)
+  }
+
+  private fun snapshotAndScheduleProgressSave(page: Int, immediate: Boolean) {
     val manga = selectedManga.value ?: return
     val chapter = currentReaderChapter.value ?: return
-    val total = maxOf(_activeChapterPages.value.size, chapter.pageCount).coerceAtLeast(1)
-    val isCompleted = page >= total
+    if (chapter.mangaId != manga.id) return
+    val total = activeEffectiveTotalPages()
+    val safePage = ReaderProgressHelper.clampPage(page, total)
+    val isCompleted = chapter.isRead || (total > 0 && safePage >= total)
+    val payload = PendingProgressSave(
+      mangaId = manga.id,
+      chapterId = chapter.id,
+      chapterNum = chapter.chapterNumber,
+      page = safePage,
+      isCompleted = isCompleted,
+      mangaTitle = manga.title,
+      genres = manga.genres
+    )
+    pendingProgressSave = payload
+    progressSaveJob?.cancel()
+    progressSaveJob = viewModelScope.launch {
+      if (!immediate) {
+        delay(400L)
+      }
+      val toWrite = pendingProgressSave ?: return@launch
+      pendingProgressSave = null
+      persistProgress(toWrite)
+    }
+  }
 
-    viewModelScope.launch {
-      repository.saveReadingProgress(
+  private fun flushPendingProgressSave() {
+    progressSaveJob?.cancel()
+    progressSaveJob = null
+    val pending = pendingProgressSave
+    pendingProgressSave = null
+    if (pending != null) {
+      viewModelScope.launch { persistProgress(pending) }
+      return
+    }
+    if (_currentScreen.value == AppScreen.READER &&
+      !_isResolvingReaderTarget.value &&
+      !_isRestoringReaderPage.value &&
+      !_isLoadingChapters.value &&
+      !_isLoadingPages.value
+    ) {
+      val manga = selectedManga.value ?: return
+      val chapter = currentReaderChapter.value ?: return
+      if (chapter.mangaId != manga.id) return
+      val total = activeEffectiveTotalPages()
+      val safePage = ReaderProgressHelper.clampPage(_readerCurrentPage.value, total)
+      val payload = PendingProgressSave(
         mangaId = manga.id,
         chapterId = chapter.id,
         chapterNum = chapter.chapterNumber,
-        page = page,
-        isCompleted = isCompleted,
+        page = safePage,
+        isCompleted = chapter.isRead || (total > 0 && safePage >= total),
         mangaTitle = manga.title,
         genres = manga.genres
+      )
+      viewModelScope.launch { persistProgress(payload) }
+    }
+  }
+
+  private suspend fun persistProgress(payload: PendingProgressSave) {
+    withContext(Dispatchers.IO + NonCancellable) {
+      repository.saveReadingProgress(
+        mangaId = payload.mangaId,
+        chapterId = payload.chapterId,
+        chapterNum = payload.chapterNum,
+        page = payload.page,
+        isCompleted = payload.isCompleted,
+        mangaTitle = payload.mangaTitle,
+        genres = payload.genres
       )
     }
   }
@@ -1100,9 +1341,16 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     val chapters = chaptersForSelected.value
     val currentIndex = chapters.indexOfFirst { it.id == active.id }
     if (currentIndex != -1 && currentIndex + 1 < chapters.size) {
+      flushPendingProgressSave()
       val next = chapters[currentIndex + 1]
+      _isRestoringReaderPage.value = true
+      _isLoadingPages.value = true
+      _activeChapterPages.value = emptyList()
+      _readerPageError.value = null
+      _readerSeekRequest.value = null
       _selectedChapterId.value = next.id
       _readerCurrentPage.value = 1
+      _readerOpenToken.update { it + 1 }
       _readerStatusMessage.value = null
       return
     }
@@ -1115,8 +1363,15 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
       _isLoadingChapters.value = false
       val updatedIdx = refreshed.indexOfFirst { it.id == active.id }
       if (updatedIdx != -1 && updatedIdx + 1 < refreshed.size) {
+        flushPendingProgressSave()
+        _isRestoringReaderPage.value = true
+        _isLoadingPages.value = true
+        _activeChapterPages.value = emptyList()
+        _readerPageError.value = null
+        _readerSeekRequest.value = null
         _selectedChapterId.value = refreshed[updatedIdx + 1].id
         _readerCurrentPage.value = 1
+        _readerOpenToken.update { it + 1 }
       } else {
         _readerStatusMessage.value = "You are on the latest available chapter (Ch. ${active.chapterNumber.toInt()})."
       }
@@ -1128,9 +1383,16 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     val chapters = chaptersForSelected.value
     val currentIndex = chapters.indexOfFirst { it.id == active.id }
     if (currentIndex > 0) {
+      flushPendingProgressSave()
       val prev = chapters[currentIndex - 1]
+      _isRestoringReaderPage.value = true
+      _isLoadingPages.value = true
+      _activeChapterPages.value = emptyList()
+      _readerPageError.value = null
+      _readerSeekRequest.value = null
       _selectedChapterId.value = prev.id
       _readerCurrentPage.value = 1
+      _readerOpenToken.update { it + 1 }
       _readerStatusMessage.value = null
     } else {
       _readerStatusMessage.value = "Already on the first chapter."
@@ -1194,6 +1456,126 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   fun dismissUpdateDialog(tagName: String) {
     _dismissedUpdateTag.value = tagName
   }
+
+  // Voice Reader Actions
+  fun ensureVoiceTtsInitialized() {
+    voiceReaderController.ensureTtsInitialized()
+  }
+
+  fun toggleVoiceReaderFromCurrentPage() {
+    voiceReaderController.startOrToggleFromPage(_readerCurrentPage.value)
+  }
+
+  fun voiceTogglePlayPause() {
+    voiceReaderController.togglePlayPause()
+  }
+
+  fun voiceNextLine() {
+    voiceReaderController.nextLine()
+  }
+
+  fun voicePrevLine() {
+    voiceReaderController.prevLine()
+  }
+
+  fun voiceStop() {
+    voiceReaderController.stop()
+  }
+
+  fun voiceRetry() {
+    voiceReaderController.retryCurrentPage()
+  }
+
+  fun voiceSelectDialogueSource(source: com.example.voice.DialogueSourceMode) {
+    voiceReaderController.selectDialogueSource(source)
+  }
+
+  fun voiceSelectEngineMode(mode: VoiceEngineMode) {
+    voiceReaderController.selectEngineMode(mode)
+  }
+
+  fun voiceSelectAndroidEngine(packageName: String?) {
+    voiceReaderController.selectAndroidEngine(packageName)
+  }
+
+  fun voiceRefreshEngines() {
+    voiceReaderController.refreshTtsEngines()
+  }
+
+  fun voiceUpdateCustomTts(transform: (com.example.voice.CustomTtsConfig) -> com.example.voice.CustomTtsConfig) {
+    voiceReaderController.updateCustomTts(transform)
+  }
+
+  fun voiceApplyCustomTtsPreset(preset: com.example.voice.CustomTtsPreset) {
+    voiceReaderController.applyCustomTtsPreset(preset)
+  }
+
+  fun voiceTestCustomTts() {
+    voiceReaderController.testCustomTts()
+  }
+
+  fun voiceUpdateSettings(transform: (VoiceReaderSettings) -> VoiceReaderSettings) {
+    voiceReaderController.updateSettings(transform)
+  }
+
+  fun voiceAssignSpeaker(
+    speakerKey: String,
+    speakerDisplayName: String,
+    aiVoiceName: String?,
+    androidVoiceName: String?,
+    customVoiceName: String?,
+    pitchOffset: Float,
+    rateMultiplier: Float
+  ) {
+    voiceReaderController.assignSpeakerVoice(
+      speakerKey = speakerKey,
+      speakerDisplayName = speakerDisplayName,
+      aiVoiceName = aiVoiceName,
+      androidVoiceName = androidVoiceName,
+      customVoiceName = customVoiceName,
+      pitchOffset = pitchOffset,
+      rateMultiplier = rateMultiplier
+    )
+  }
+
+  fun voiceResetSpeaker(speakerKey: String) {
+    voiceReaderController.resetSpeakerOverride(speakerKey)
+  }
+
+  fun voicePreviewAndroid(
+    voiceName: String?,
+    pitchOffset: Float,
+    rateMultiplier: Float,
+    speakerName: String
+  ) {
+    voiceReaderController.previewAndroidVoice(voiceName, pitchOffset, rateMultiplier, speakerName)
+  }
+
+  fun voicePreviewCustom(voiceName: String, rateMultiplier: Float, speakerName: String) {
+    voiceReaderController.previewCustomVoice(voiceName, rateMultiplier, speakerName)
+  }
+
+  override fun onCleared() {
+    super.onCleared()
+    voiceReaderController.release()
+  }
+
+  private data class PendingProgressSave(
+    val mangaId: String,
+    val chapterId: String,
+    val chapterNum: Float,
+    val page: Int,
+    val isCompleted: Boolean,
+    val mangaTitle: String,
+    val genres: String
+  )
+
+  private data class VoiceContextSnapshot(
+    val manga: MangaEntity?,
+    val chapter: ChapterEntity?,
+    val pages: List<String>,
+    val mode: ReaderMode
+  )
 
   private data class FilterCriteria(
     val query: String,

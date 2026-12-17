@@ -200,6 +200,7 @@ fun KuroMangaApp(
         DownloadsHistoryScreen(
           viewModel = viewModel,
           onOpenDetails = { mangaId -> viewModel.openMangaDetails(mangaId) },
+          onResumeHistory = { mangaId, chId, page -> viewModel.openReader(mangaId, chId, page) },
           modifier = screenModifier
         )
       }
@@ -214,7 +215,10 @@ fun KuroMangaApp(
       AppScreen.READER -> {
         ReaderScreen(
           viewModel = viewModel,
-          onBack = { viewModel.navigateBack() },
+          onBack = {
+            viewModel.onReaderExit()
+            viewModel.navigateBack()
+          },
           modifier = Modifier
         )
       }

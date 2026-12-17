@@ -11,10 +11,12 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -23,13 +25,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BrightnessMedium
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
@@ -40,9 +43,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,13 +56,17 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.data.model.PageTransitionStyle
 import com.example.data.model.ReaderBackground
 import com.example.data.model.ReaderMode
+import com.example.data.model.ReaderProgressHelper
 import com.example.data.model.TargetLanguage
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceHighlight
@@ -74,6 +83,9 @@ fun ReaderTopBar(
   chapterTitle: String,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
+  isVoiceReaderActive: Boolean = false,
+  isVoiceReaderPlaying: Boolean = false,
+  onToggleVoiceReader: () -> Unit = {},
   onToggleTranslation: () -> Unit,
   onOpenLanguagePicker: () -> Unit,
   onBack: () -> Unit,
@@ -89,7 +101,7 @@ fun ReaderTopBar(
         )
       )
       .statusBarsPadding()
-      .padding(horizontal = 12.dp, vertical = 8.dp)
+      .padding(horizontal = 8.dp, vertical = 6.dp)
       .testTag("reader_top_bar")
   ) {
     Row(
@@ -114,7 +126,7 @@ fun ReaderTopBar(
       Column(
         modifier = Modifier
           .weight(1f)
-          .padding(horizontal = 8.dp),
+          .padding(horizontal = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally
       ) {
         Text(
@@ -123,6 +135,7 @@ fun ReaderTopBar(
           color = Color.White,
           fontWeight = FontWeight.Bold,
           maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           textAlign = TextAlign.Center
         )
         Text(
@@ -130,14 +143,36 @@ fun ReaderTopBar(
           style = MaterialTheme.typography.labelSmall,
           color = CookieGold,
           maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           textAlign = TextAlign.Center
         )
       }
 
       Row(verticalAlignment = Alignment.CenterVertically) {
-        // Translation Button with Live Language Pill
+        // Voice Reader Toggle Button
+        IconButton(
+          onClick = onToggleVoiceReader,
+          modifier = Modifier
+            .clip(CircleShape)
+            .background(
+              if (isVoiceReaderActive) CookieGold else Color.Black.copy(alpha = 0.65f)
+            )
+            .testTag("reader_voice_toggle_button")
+        ) {
+          Icon(
+            imageVector = if (isVoiceReaderPlaying) Icons.Default.GraphicEq else Icons.Default.RecordVoiceOver,
+            contentDescription = stringResource(R.string.voice_reader_toggle_cd),
+            tint = if (isVoiceReaderActive) Color.Black else CookieGold,
+            modifier = Modifier.size(20.dp)
+          )
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        // Translation Button with Live Language Pill (minimum 48dp touch target)
         Box(
           modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(20.dp))
             .background(
               if (isTranslationActive) NeonViolet
@@ -149,8 +184,9 @@ fun ReaderTopBar(
               shape = RoundedCornerShape(20.dp)
             )
             .clickable { onToggleTranslation() }
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .testTag("reader_translate_toggle_button")
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+            .testTag("reader_translate_toggle_button"),
+          contentAlignment = Alignment.Center
         ) {
           Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -159,9 +195,9 @@ fun ReaderTopBar(
               tint = if (isTranslationActive) Color.White else CookieGold,
               modifier = Modifier.size(15.dp)
             )
-            Spacer(modifier = Modifier.width(4.dp))
+            Spacer(modifier = Modifier.width(3.dp))
             Text(
-              text = "${targetLang.flag} ${targetLang.code}",
+              text = targetLang.code,
               color = Color.White,
               fontSize = 11.sp,
               fontWeight = FontWeight.Bold
@@ -169,7 +205,7 @@ fun ReaderTopBar(
           }
         }
 
-        Spacer(modifier = Modifier.width(6.dp))
+        Spacer(modifier = Modifier.width(4.dp))
 
         IconButton(
           onClick = onOpenSettings,
@@ -203,7 +239,17 @@ fun ReaderBottomBar(
   currentChapterNum: Float,
   modifier: Modifier = Modifier
 ) {
-  var sliderValue by remember(currentPage) { mutableFloatStateOf(currentPage.toFloat()) }
+  val safeTotal = totalPages.coerceAtLeast(1)
+  val clampedCurrent = currentPage.coerceIn(1, safeTotal)
+  var isDragging by remember(safeTotal) { mutableStateOf(false) }
+  var dragValue by remember(safeTotal) { mutableFloatStateOf(clampedCurrent.toFloat()) }
+
+  val effectiveSliderValue = if (isDragging) {
+    dragValue.coerceIn(1f, safeTotal.toFloat())
+  } else {
+    clampedCurrent.toFloat()
+  }
+  val displayPage = ReaderProgressHelper.sliderValueToPage(effectiveSliderValue, safeTotal)
 
   Box(
     modifier = modifier
@@ -213,10 +259,16 @@ fun ReaderBottomBar(
           listOf(Color.Black.copy(alpha = 0.0f), Color.Black.copy(alpha = 0.96f))
         )
       )
-      .padding(horizontal = 16.dp, vertical = 12.dp)
-      .testTag("reader_bottom_bar")
+      .navigationBarsPadding()
+      .padding(horizontal = 16.dp, vertical = 10.dp)
+      .testTag("reader_bottom_bar"),
+    contentAlignment = Alignment.Center
   ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .widthIn(max = 600.dp)
+    ) {
       // Status header: current page & transition pill
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -224,10 +276,13 @@ fun ReaderBottomBar(
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
-          text = "Page $currentPage / $totalPages",
+          text = "Page $displayPage / $safeTotal",
           color = CookieGold,
-          fontSize = 12.sp,
-          fontWeight = FontWeight.Bold
+          style = MaterialTheme.typography.labelMedium.copy(
+            fontWeight = FontWeight.Bold,
+            fontFeatureSettings = "tnum"
+          ),
+          modifier = Modifier.testTag("reader_page_counter")
         )
 
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -240,7 +295,7 @@ fun ReaderBottomBar(
                 .padding(horizontal = 6.dp, vertical = 2.dp)
             ) {
               Text(
-                text = "✨ ${transitionStyle.displayName}",
+                text = transitionStyle.displayName,
                 color = Color.White,
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
@@ -266,16 +321,24 @@ fun ReaderBottomBar(
       }
 
       Slider(
-        value = sliderValue,
-        onValueChange = {
-          sliderValue = it
-          onPageSeek(it.toInt().coerceIn(1, totalPages))
+        value = effectiveSliderValue,
+        enabled = safeTotal > 1,
+        onValueChange = { raw ->
+          isDragging = true
+          dragValue = raw
         },
-        valueRange = 1f..totalPages.toFloat().coerceAtLeast(1f),
+        onValueChangeFinished = {
+          val targetPage = ReaderProgressHelper.sliderValueToPage(dragValue, safeTotal)
+          isDragging = false
+          onPageSeek(targetPage)
+        },
+        valueRange = 1f..safeTotal.toFloat(),
         colors = SliderDefaults.colors(
           thumbColor = CookieGold,
           activeTrackColor = CookieGold,
-          inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+          inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+          disabledThumbColor = CookieGold.copy(alpha = 0.45f),
+          disabledActiveTrackColor = CookieGold.copy(alpha = 0.45f)
         ),
         modifier = Modifier.testTag("reader_page_slider")
       )
@@ -370,6 +433,7 @@ fun ReaderSettingsSheetContent(
   onBrightnessChange: (Float) -> Unit,
   onTargetLangSelect: (TargetLanguage) -> Unit,
   onToggleTranslation: () -> Unit,
+  onOpenVoiceSettings: (() -> Unit)? = null,
   onClose: () -> Unit
 ) {
   val scrollState = rememberScrollState()
@@ -377,6 +441,7 @@ fun ReaderSettingsSheetContent(
   Column(
     modifier = Modifier
       .fillMaxWidth()
+      .navigationBarsPadding()
       .padding(horizontal = 20.dp, vertical = 16.dp)
       .verticalScroll(scrollState)
       .testTag("reader_settings_sheet")
@@ -398,6 +463,45 @@ fun ReaderSettingsSheetContent(
       }
       IconButton(onClick = onClose) {
         Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+      }
+    }
+
+    if (onOpenVoiceSettings != null) {
+      Spacer(modifier = Modifier.height(12.dp))
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(10.dp))
+          .background(CookieSurfaceHighlight)
+          .border(1.dp, CookieGold.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+          .clickable { onOpenVoiceSettings() }
+          .padding(horizontal = 14.dp, vertical = 12.dp)
+          .testTag("reader_settings_open_voice_button"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          Icon(
+            imageVector = Icons.Default.RecordVoiceOver,
+            contentDescription = null,
+            tint = CookieGold
+          )
+          Spacer(modifier = Modifier.width(10.dp))
+          Column {
+            Text(
+              text = stringResource(R.string.voice_reader_title),
+              color = Color.White,
+              fontWeight = FontWeight.Bold,
+              fontSize = 13.sp
+            )
+            Text(
+              text = "Choose TTS engine, expressive voices & character cast",
+              color = Color.White.copy(alpha = 0.7f),
+              fontSize = 11.sp
+            )
+          }
+        }
+        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = CookieGold)
       }
     }
 

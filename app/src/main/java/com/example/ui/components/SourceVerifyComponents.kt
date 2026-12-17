@@ -124,13 +124,12 @@ fun SourceVerifyDialog(
   var statusBanner by remember(request) { mutableStateOf("Watching for comic titles to auto-import...") }
 
   LaunchedEffect(request, webViewGeneration) {
-    var pollCount = 0
+    var nonEmptyPolls = 0
     val extractorJs = SourceExtractionScripts.catalogExtractorFor(request.source)
     while (isActive) {
       delay(900L)
       val wv = webViewRef ?: continue
       if (rendererCrashed) continue
-      pollCount++
 
       val raw = withTimeoutOrNull(2_500L) {
         evaluateJsSuspend(wv, extractorJs)
@@ -142,14 +141,36 @@ fun SourceVerifyDialog(
         json = unquoted,
         comicTypeHint = request.comicType
       )
-      val minRequired = if (request.query.isBlank() && pollCount < 4) 3 else 1
-      if (items.size >= minRequired) {
-        statusBanner = "Imported ${items.size} titles!"
+      if (items.isNotEmpty()) {
+        nonEmptyPolls++
+      }
+      val hasQuery = request.query.isNotBlank()
+      val matchedCount = if (hasQuery && items.isNotEmpty()) {
+        com.example.data.remote.SourceParsers.filterSearchCandidates(items, listOf(request.query)).size
+      } else {
+        items.size
+      }
+      val ready = if (hasQuery) {
+        matchedCount >= 1 || nonEmptyPolls >= 4
+      } else {
+        val minRequired = if (nonEmptyPolls < 4) 3 else 1
+        items.size >= minRequired
+      }
+      if (ready && items.isNotEmpty()) {
+        statusBanner = if (hasQuery && matchedCount > 0) {
+          "Imported $matchedCount matching title(s)!"
+        } else {
+          "Imported ${items.size} titles!"
+        }
         KuroHttpClient.flushCookies()
         latestOnCaptured(items, currentUrl)
         return@LaunchedEffect
       } else if (items.isNotEmpty()) {
-        statusBanner = "Found ${items.size} title(s), waiting for more..."
+        statusBanner = if (hasQuery) {
+          "Page loaded, waiting for \"${request.query.trim()}\" results..."
+        } else {
+          "Found ${items.size} title(s), waiting for more..."
+        }
       }
     }
   }

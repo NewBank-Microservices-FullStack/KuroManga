@@ -71,7 +71,8 @@ class HeadlessWebScraper(private val appContext: Context) {
     minItems: Int = 3,
     timeoutMs: Long = 18_000L,
     forceRetry: Boolean = false,
-    searchInputQuery: String? = null
+    searchInputQuery: String? = null,
+    matchQuery: String? = null
   ): WebExtractionResult = mutex.withLock {
     val now = System.currentTimeMillis()
     if (forceRetry) {
@@ -96,7 +97,7 @@ class HeadlessWebScraper(private val appContext: Context) {
     val lastResult = AtomicReference(WebExtractionResult(finalUrl = url, timedOut = true))
     val completed = withTimeoutOrNull(timeoutMs) {
       withContext(Dispatchers.Main) {
-        runCatalogExtraction(url, extractorJs, minItems, searchInputQuery, lastResult)
+        runCatalogExtraction(url, extractorJs, minItems, searchInputQuery, matchQuery, lastResult)
       }
     }
     val finalRes = completed ?: lastResult.get().copy(
@@ -146,7 +147,9 @@ class HeadlessWebScraper(private val appContext: Context) {
     jsScript: String,
     minReadyCheckJs: String,
     timeoutMs: Long = 18_000L,
-    forceRetry: Boolean = false
+    forceRetry: Boolean = false,
+    prepareJs: String? = null,
+    countJs: String? = null
   ): String? = mutex.withLock {
     val now = System.currentTimeMillis()
     if (forceRetry) clearCooldowns()
@@ -154,7 +157,7 @@ class HeadlessWebScraper(private val appContext: Context) {
 
     withTimeoutOrNull(timeoutMs) {
       withContext(Dispatchers.Main) {
-        runLegacyExtraction(url, jsScript, minReadyCheckJs)
+        runLegacyExtraction(url, jsScript, minReadyCheckJs, prepareJs, countJs)
       }
     }
   }
@@ -339,7 +342,7 @@ class HeadlessWebScraper(private val appContext: Context) {
         return true
       }
     }
-    wv.loadUrl(url)
+    wv.loadUrl(url, mapOf("Accept-Language" to "en-US,en;q=0.9"))
   }
 
   private fun recordRendererCrash() {
@@ -355,6 +358,7 @@ class HeadlessWebScraper(private val appContext: Context) {
     extractorJs: String,
     minItems: Int,
     searchInputQuery: String?,
+    matchQuery: String?,
     lastResult: AtomicReference<WebExtractionResult>
   ): WebExtractionResult {
     var wv: WebView? = null
@@ -424,7 +428,20 @@ class HeadlessWebScraper(private val appContext: Context) {
       var cfWaitTicks = 0
       var bestPayload: String? = null
       var bestCount = 0
+      var bestMatchCount = 0
       val targetMin = minItems.coerceAtLeast(1)
+      val activeMatchQuery = matchQuery?.trim()?.takeIf { it.isNotBlank() }
+
+      fun countMatches(items: List<JSONObject>): Int {
+        if (activeMatchQuery == null) return items.size
+        return items.count { obj ->
+          SourceParsers.matchesRawItemQuery(
+            title = obj.optString("title", ""),
+            url = obj.optString("url", ""),
+            query = activeMatchQuery
+          )
+        }
+      }
 
       for (attempt in 0 until 28) {
         if (rendererGone) break
@@ -449,21 +466,34 @@ class HeadlessWebScraper(private val appContext: Context) {
         sawChallenge = false
 
         val extracted = evaluateJsString(wv, extractorJs)
-        val count = SourceExtractionScripts.parseExtractedJsonArray(extracted).size
-        if (count > bestCount) {
+        val parsedItems = SourceExtractionScripts.parseExtractedJsonArray(extracted)
+        val count = parsedItems.size
+        val matchCount = countMatches(parsedItems)
+        if (matchCount > bestMatchCount || (matchCount == bestMatchCount && count > bestCount)) {
+          bestMatchCount = matchCount
           bestCount = count
           bestPayload = extracted
         }
 
-        if (bestCount >= targetMin || (bestCount >= 1 && attempt >= 5)) {
+        val ready = if (activeMatchQuery != null) {
+          bestMatchCount >= targetMin || (bestMatchCount >= 1 && attempt >= 4) ||
+            (bestCount >= 1 && attempt >= (if (!searchInputQuery.isNullOrBlank()) 12 else 9))
+        } else {
+          bestCount >= targetMin || (bestCount >= 1 && attempt >= 5)
+        }
+
+        if (ready) {
           // One quick settle scroll to hydrate a few more lazy-loaded cards
           evaluateJsString(wv, "(function(){ window.scrollTo(0, 700); return 'ok'; })();")
           delay(250L)
           evaluateJsString(wv, "(function(){ window.scrollTo(0, 1500); return 'ok'; })();")
           delay(200L)
           val refreshed = evaluateJsString(wv, extractorJs)
-          val refreshedCount = SourceExtractionScripts.parseExtractedJsonArray(refreshed).size
-          if (refreshedCount >= bestCount) {
+          val refreshedItems = SourceExtractionScripts.parseExtractedJsonArray(refreshed)
+          val refreshedCount = refreshedItems.size
+          val refreshedMatches = countMatches(refreshedItems)
+          if (refreshedMatches > bestMatchCount || (refreshedMatches == bestMatchCount && refreshedCount >= bestCount)) {
+            bestMatchCount = refreshedMatches
             bestCount = refreshedCount
             bestPayload = refreshed
           }
@@ -665,7 +695,9 @@ class HeadlessWebScraper(private val appContext: Context) {
   private suspend fun runLegacyExtraction(
     url: String,
     jsScript: String,
-    minReadyCheckJs: String
+    minReadyCheckJs: String,
+    prepareJs: String? = null,
+    countJs: String? = null
   ): String? {
     var wv: WebView? = null
     var rendererGone = false
@@ -681,23 +713,46 @@ class HeadlessWebScraper(private val appContext: Context) {
       consecutiveRendererCrashes = 0
 
       var attempts = 0
+      var nonCfTicks = 0
+      var lastCount = -1
+      var stableTicks = 0
       while (attempts < 28 && !rendererGone) {
         if (evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true") {
           delay(450L)
           attempts++
           continue
         }
-        if (evaluateJsString(wv, minReadyCheckJs) == "true") break
+        nonCfTicks++
+        if (prepareJs != null && (nonCfTicks == 1 || nonCfTicks == 5 || nonCfTicks == 10)) {
+          evaluateJsString(wv, prepareJs)
+        }
+        if (countJs != null) {
+          val curCount = evaluateJsString(wv, countJs)?.trim()?.toIntOrNull() ?: 0
+          if (curCount == lastCount && curCount >= 2) {
+            stableTicks++
+            if (stableTicks >= 2 && nonCfTicks >= 3) break
+          } else {
+            stableTicks = 0
+            lastCount = curCount
+          }
+          if (curCount == 1 && nonCfTicks >= 16) break
+        } else if (evaluateJsString(wv, minReadyCheckJs) == "true") {
+          break
+        }
         if (attempts == 4 || attempts == 10 || attempts == 18) {
           evaluateJsString(wv, "(function(){ window.scrollTo(0, ${attempts * 200}); return 'ok'; })();")
         }
-        delay(350L)
+        delay(400L)
         attempts++
       }
       if (rendererGone) return null
       for (y in listOf(500, 1400, 2400)) {
         evaluateJsString(wv, "(function(){ window.scrollTo(0, $y); return 'ok'; })();")
         delay(120L)
+      }
+      if (prepareJs != null) {
+        evaluateJsString(wv, prepareJs)
+        delay(350L)
       }
       KuroHttpClient.flushCookies()
       evaluateJsString(wv, jsScript)

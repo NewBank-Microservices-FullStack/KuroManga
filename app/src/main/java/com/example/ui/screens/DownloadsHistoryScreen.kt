@@ -77,6 +77,7 @@ import java.util.Locale
 fun DownloadsHistoryScreen(
   viewModel: MangaViewModel,
   onOpenDetails: (String) -> Unit,
+  onResumeHistory: ((String, String, Int) -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   val downloadedMangas by viewModel.downloadedMangas.collectAsStateWithLifecycle()
@@ -382,7 +383,13 @@ fun DownloadsHistoryScreen(
       items(history) { entry ->
         HistoryEntryItem(
           entry = entry,
-          onClick = { onOpenDetails(entry.mangaId) },
+          onClick = {
+            if (onResumeHistory != null) {
+              onResumeHistory(entry.mangaId, entry.chapterId, entry.page)
+            } else {
+              onOpenDetails(entry.mangaId)
+            }
+          },
           onDelete = { viewModel.deleteHistoryEntry(entry.id) }
         )
       }
