@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -61,9 +62,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.MangaEntity
 import com.example.data.repository.SyncStatus
 import com.example.ui.MangaViewModel
+import com.example.ui.components.CoverFitMode
 import com.example.ui.components.GenreChip
 import com.example.ui.components.KuroFilterCatalog
 import com.example.ui.components.KuroScreenHeader
+import com.example.ui.components.MANGA_POSTER_ASPECT_RATIO
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldGreen
@@ -337,7 +340,8 @@ private fun LibraryItemRow(
   ) {
     Box(
       modifier = Modifier
-        .size(width = 48.dp, height = 68.dp)
+        .width(50.dp)
+        .aspectRatio(MANGA_POSTER_ASPECT_RATIO)
         .clip(RoundedCornerShape(8.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -345,7 +349,8 @@ private fun LibraryItemRow(
         coverUrl = manga.coverUrl,
         coverDrawableName = manga.coverDrawableName,
         contentDescription = manga.title,
-        contentScale = ContentScale.Crop,
+        fitMode = CoverFitMode.ADAPTIVE,
+        maxCropMismatch = 1.32f,
         modifier = Modifier.fillMaxSize()
       )
     }

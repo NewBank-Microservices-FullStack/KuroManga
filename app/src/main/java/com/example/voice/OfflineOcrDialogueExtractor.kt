@@ -196,7 +196,7 @@ class OfflineOcrDialogueExtractor(context: Context) {
 
   private fun resolveReferer(request: PageExtractionRequest): String? {
     return when (request.sourceName.uppercase(Locale.US)) {
-      "ASURA" -> "https://asuracomic.net/"
+      "ASURA" -> "https://asurascans.com/"
       "MANGAMELON" -> "https://mangamelon.com/"
       "WEEBCENTRAL" -> "https://weebcentral.com/"
       "MANGAPILL" -> "https://mangapill.com/"

@@ -50,9 +50,10 @@ class ExampleUnitTest {
   fun adBlockerBlocksTrackersAndAllowsComicCdns() {
     assertTrue(AdBlockerEngine.isBlockedUrl("https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js"))
     assertTrue(AdBlockerEngine.isBlockedUrl("https://cdn.adsterra.com/banner_ad.js"))
-    assertTrue(AdBlockerEngine.isBlockedUrl("https://asuracomic.net/ads/popunder.js"))
-    assertFalse(AdBlockerEngine.isBlockedUrl("https://gg.asuracomic.net/storage/media/12345/01.webp"))
-    assertFalse(AdBlockerEngine.isBlockedUrl("https://gg.asuracomic.net/api/series?page=1"))
+    assertTrue(AdBlockerEngine.isBlockedUrl("https://asurascans.com/ads/popunder.js"))
+    assertFalse(AdBlockerEngine.isBlockedUrl("https://cdn.asurascans.com/asura-images/chapters/nano-machine/1/01.webp"))
+    assertFalse(AdBlockerEngine.isBlockedUrl("https://api.asurascans.com/comics?page=1"))
+    assertFalse(AdBlockerEngine.isBlockedUrl("https://asurascans.com/_astro/Reader.abc123.js"))
     assertFalse(AdBlockerEngine.isBlockedUrl("https://uploads.mangadex.org/data/abc/1.jpg"))
     assertFalse(AdBlockerEngine.isBlockedUrl("https://api.mangadex.org/manga?limit=16"))
     assertFalse(AdBlockerEngine.isBlockedUrl("https://challenges.cloudflare.com/turnstile/v0/api.js"))
@@ -108,9 +109,15 @@ class ExampleUnitTest {
   @Test
   fun deriveSeriesUrlExtractsParentSeriesFromChapterUrls() {
     assertEquals(
-      "https://asuracomic.net/series/solo-max-level-1234",
+      "https://asurascans.com/comics/solo-max-level",
       com.example.data.remote.OnlineMangaService.deriveSeriesUrl(
-        "https://asuracomic.net/series/solo-max-level-1234/chapter/15"
+        "https://asurascans.com/comics/solo-max-level/chapter/15"
+      )
+    )
+    assertEquals(
+      "https://asurascans.com/comics/solo-max-level",
+      com.example.data.remote.OnlineMangaService.deriveSeriesUrl(
+        "https://asurascans.com/comics/solo-max-level/15"
       )
     )
     assertEquals(
@@ -194,8 +201,8 @@ class ExampleUnitTest {
       rating = 4.9f,
       sourceName = "ASURA"
     ).copy(
-      altTitle = "AsuraComic Live • Korean Manhwa",
-      synopsis = "Loaded live from AsuraComic."
+      altTitle = "Asura Scans Live • Korean Manhwa",
+      synopsis = "Loaded live from Asura Scans."
     )
 
     val melonVersion = sampleManga(
@@ -278,14 +285,14 @@ class ExampleUnitTest {
   fun parseAsuraNextPayloadHandlesNestedGenresAndOrder() {
     val service = com.example.data.remote.OnlineMangaService()
     val fakeNextHtml = """
-      <script>self.__next_f.push([1,"{\"series\":[{\"id\":1,\"name\":\"Nano Machine\",\"genres\":[{\"id\":10,\"name\":\"Action\",\"slug\":\"action\"}],\"status\":{\"name\":\"Ongoing\"},\"slug\":\"nano-machine-a1b2c3\",\"thumb\":\"https://gg.asuracomic.net/storage/media/999/cover.webp\"},{\"id\":2,\"slug\":\"return-of-the-blossoming-blade-d4e5f6\",\"title\":\"Return of the Blossoming Blade\",\"cover\":\"https://gg.asuracomic.net/storage/media/888/cover.jpg\"}]}"])</script>
+      <script>self.__next_f.push([1,"{\"series\":[{\"id\":1,\"name\":\"Nano Machine\",\"genres\":[{\"id\":10,\"name\":\"Action\",\"slug\":\"action\"}],\"status\":{\"name\":\"Ongoing\"},\"slug\":\"nano-machine-a1b2c3\",\"thumb\":\"https://cdn.asurascans.com/asura-images/covers/999.webp\"},{\"id\":2,\"slug\":\"return-of-the-blossoming-blade-d4e5f6\",\"title\":\"Return of the Blossoming Blade\",\"cover\":\"https://cdn.asurascans.com/asura-images/covers/888.jpg\"}]}"])</script>
     """.trimIndent()
 
     val parsed = service.parseAsuraNextPayload(fakeNextHtml)
     assertEquals(2, parsed.size)
     assertEquals("Nano Machine", parsed[0].title)
-    assertEquals("https://asuracomic.net/series/nano-machine-a1b2c3", parsed[0].sourceUrl)
-    assertEquals("https://gg.asuracomic.net/storage/media/999/cover.webp", parsed[0].coverUrl)
+    assertEquals("https://asurascans.com/comics/nano-machine-a1b2c3", parsed[0].sourceUrl)
+    assertEquals("https://cdn.asurascans.com/asura-images/covers/999.webp", parsed[0].coverUrl)
     assertEquals("Return of the Blossoming Blade", parsed[1].title)
   }
 
@@ -323,10 +330,10 @@ class ExampleUnitTest {
     assertFalse(allLangUrl.contains("availableTranslatedLanguage"))
 
     val asuraApiUrl = SourceParsers.buildAsuraApiUrl(page = 1, query = "Nano Machine")
-    assertTrue(asuraApiUrl.startsWith("https://gg.asuracomic.net/api/series?"))
-    assertTrue(asuraApiUrl.contains("name="))
+    assertTrue(asuraApiUrl.startsWith("https://api.asurascans.com/comics?"))
+    assertTrue(asuraApiUrl.contains("search="))
 
-    assertTrue(SourceParsers.verifyUrlFor(OnlineSource.ASURA, "solo").contains("asuracomic.net/series"))
+    assertTrue(SourceParsers.verifyUrlFor(OnlineSource.ASURA, "solo").contains("asurascans.com/browse"))
     assertTrue(SourceParsers.verifyUrlFor(OnlineSource.MANGAMELON, "solo").contains("mangamelon.com"))
     val mdxVerifyUrl = SourceParsers.verifyUrlFor(OnlineSource.MANGADEX, "solo")
     assertTrue(mdxVerifyUrl.contains("mangadex.org/titles"))
@@ -335,7 +342,7 @@ class ExampleUnitTest {
     assertTrue(SourceParsers.isChallengeHtml("<html><head><title>Just a moment...</title></head><body>cf-turnstile</body></html>", 403))
     assertTrue(SourceParsers.isChallengeHtml("<html><body>Cloudflare rate limit</body></html>", 503))
     assertFalse(SourceParsers.isChallengeHtml("{\"result\":\"ok\",\"data\":[]}", 200))
-    assertFalse(SourceParsers.isChallengeHtml("<html><title>AsuraComic</title><body>Series list</body></html>", 200))
+    assertFalse(SourceParsers.isChallengeHtml("<html><title>Asura Scans</title><body>Series list</body></html>", 200))
   }
 
   @Test
@@ -345,7 +352,7 @@ class ExampleUnitTest {
     assertNull(SourceParsers.extractMangaDexError("""{"result":"ok","data":[]}"""))
 
     val asuraApiJson = """
-      {"data":[{"slug":"solo-leveling-123","name":"Solo Leveling","thumb":"https://gg.asuracomic.net/storage/media/1.webp","status":{"name":"Completed"},"rating":4.9,"genres":[{"name":"Action"}]}]}
+      {"data":[{"slug":"solo-leveling-123","name":"Solo Leveling","thumb":"https://cdn.asurascans.com/asura-images/covers/1.webp","status":{"name":"Completed"},"rating":4.9,"genres":[{"name":"Action"}]}]}
     """.trimIndent()
     val asuraParsed = SourceParsers.parseAsuraApiJson(asuraApiJson)
     assertEquals(1, asuraParsed.size)
@@ -379,7 +386,7 @@ class ExampleUnitTest {
         state = SourceFetchState.NEEDS_VERIFICATION,
         method = SourceFetchMethod.WEBVIEW_DOM,
         httpStatus = 403,
-        finalUrl = "https://asuracomic.net/series",
+        finalUrl = "https://asurascans.com/browse",
         pageTitle = "Just a moment...",
         summary = "Cloudflare verification required"
       ),
@@ -394,12 +401,12 @@ class ExampleUnitTest {
     )
     val report = SourceDiagnosticsFormatter.formatReport(map, browserUserAgent = "TestUA/1.0")
     assertTrue(report.contains("UA: TestUA/1.0"))
-    assertTrue(report.contains("AsuraComic: Verify Needed"))
+    assertTrue(report.contains("Asura Scans: Verify Needed"))
     assertTrue(report.contains("http=403"))
     assertTrue(report.contains("Cloudflare verification required"))
     assertTrue(report.contains("MangaDex: Ready"))
     assertTrue(report.contains("items=16"))
-    assertEquals("asuracomic.net", SourceDiagnosticsFormatter.extractHost("https://www.asuracomic.net/series?page=1"))
+    assertEquals("asurascans.com", SourceDiagnosticsFormatter.extractHost("https://www.asurascans.com/browse?page=1"))
   }
 
   @Test
@@ -599,13 +606,13 @@ class ExampleUnitTest {
   @Test
   fun asuraSearchFilterRejectsUnrelatedAndMatchesNanoMachine() {
     val unrelated = sampleManga("a-1", "Chronicles of the Demon Faction", "Action", "MANHWA", 4.5f, "ASURA")
-      .copy(sourceUrl = "https://asuracomic.net/series/chronicles-of-the-demon-faction-1a2b3c4d")
+      .copy(sourceUrl = "https://asurascans.com/comics/chronicles-of-the-demon-faction")
     val timeMachine = sampleManga("a-2", "Time Machine", "Sci-Fi", "MANHWA", 4.2f, "ASURA")
-      .copy(sourceUrl = "https://asuracomic.net/series/time-machine-9e8d7c6b")
+      .copy(sourceUrl = "https://asurascans.com/comics/time-machine")
     val exact = sampleManga("a-3", "Nano Machine", "Action, Martial Arts", "MANHWA", 4.9f, "ASURA")
-      .copy(sourceUrl = "https://asuracomic.net/series/nano-machine-5b3f8c21")
+      .copy(sourceUrl = "https://asurascans.com/comics/nano-machine")
     val slugOnly = sampleManga("a-4", "NM", "Action", "MANHWA", 4.4f, "ASURA")
-      .copy(sourceUrl = "https://asuracomic.net/series/nano-machine-5b3f8c21")
+      .copy(sourceUrl = "https://asurascans.com/comics/nano-machine")
 
     val filtered = SourceParsers.filterSearchCandidates(
       listOf(unrelated, timeMachine, exact, slugOnly),
@@ -616,8 +623,8 @@ class ExampleUnitTest {
     assertFalse(com.example.data.remote.OnlineMangaService.matchesSearchQuery(unrelated, "nano machine"))
 
     val apiEntries = (1..29).map { i ->
-      """{"slug":"random-series-$i-aabbcc$i","name":"Random Series $i","thumb":"https://gg.asuracomic.net/storage/media/$i.webp"}"""
-    } + """{"slug":"nano-machine-5b3f8c21","name":"Nano Machine","thumb":"https://gg.asuracomic.net/storage/media/30.webp"}"""
+      """{"slug":"random-series-$i","name":"Random Series $i","thumb":"https://cdn.asurascans.com/asura-images/covers/$i.webp"}"""
+    } + """{"slug":"nano-machine","name":"Nano Machine","thumb":"https://cdn.asurascans.com/asura-images/covers/30.webp"}"""
     val apiParsed = SourceParsers.parseAsuraApiJson("""{"data":[${apiEntries.joinToString(",")}]}""")
     assertEquals(30, apiParsed.size)
     assertTrue(apiParsed.any { it.title == "Nano Machine" })
@@ -731,5 +738,602 @@ class ExampleUnitTest {
     assertTrue(readableAlts.contains("Nano Demon God"))
     assertFalse(readableAlts.contains("Nano Machine"))
     assertTrue(readableAlts.none { it.contains("나노") || it.contains("Нано") || it.contains("آلة") })
+  }
+
+  @Test
+  fun asuraChapterUrlNormalizationMigratesLegacyAndPreservesLiveSlugs() {
+    val parser = com.example.data.remote.AsuraChapterParser
+    val liveSeriesUrl = "https://asurascans.com/comics/nano-machine-5b3f8c21"
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21/chapter/240",
+      parser.normalizeAsuraChapterUrl("nano-machine-5b3f8c21/chapter/240", liveSeriesUrl)
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21/chapter/240",
+      parser.normalizeAsuraChapterUrl("/comics/nano-machine-5b3f8c21/chapter/240/", liveSeriesUrl)
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21/chapter/240",
+      parser.normalizeAsuraChapterUrl("chapter/240", liveSeriesUrl)
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21/chapter/240",
+      parser.normalizeAsuraChapterUrl("https://asurascans.com/nano-machine-5b3f8c21/chapter/240", liveSeriesUrl)
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21/chapter/240",
+      parser.normalizeAsuraChapterUrl("https://asurascans.com/series/comics/nano-machine-5b3f8c21/chapter/240", liveSeriesUrl)
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21/240",
+      parser.normalizeAsuraChapterUrl("240", liveSeriesUrl)
+    )
+
+    // Legacy asuracomic.net URLs migrate onto asurascans.com/comics/<baseSlug>
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine",
+      parser.migrateLegacySeriesUrl("https://asuracomic.net/series/nano-machine-5b3f8c21")
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine-5b3f8c21",
+      parser.migrateLegacySeriesUrl(liveSeriesUrl)
+    )
+    assertEquals(
+      "https://asurascans.com/comics/nano-machine/chapter/240",
+      parser.normalizeAsuraChapterUrl("https://asuracomic.net/series/nano-machine-5b3f8c21/chapter/240", liveSeriesUrl)
+    )
+
+    assertTrue(parser.isMalformedAsuraChapterUrl("https://asurascans.com/nano-machine/chapter/240"))
+    assertTrue(parser.isMalformedAsuraChapterUrl("https://asurascans.com/series/comics/nano-machine/chapter/240"))
+    assertTrue(parser.isMalformedAsuraChapterUrl("https://asuracomic.net/series/nano-machine-5b3f8c21/chapter/240"))
+    assertFalse(parser.isMalformedAsuraChapterUrl("https://asurascans.com/comics/nano-machine/chapter/240"))
+    assertFalse(parser.isMalformedAsuraChapterUrl("https://asurascans.com/comics/nano-machine/240"))
+    assertTrue(parser.isChapterPageUrl("https://asurascans.com/comics/nano-machine/chapter/240"))
+    assertTrue(parser.isChapterPageUrl("https://asurascans.com/comics/nano-machine/240"))
+    assertFalse(parser.isChapterPageUrl("https://asurascans.com/comics/nano-machine"))
+
+    val manga = sampleManga("asura-nm", "Nano Machine", "Action", "MANHWA", 4.9f, "ASURA")
+      .copy(sourceUrl = liveSeriesUrl)
+    val html = """
+      <a href="/comics/nano-machine-5b3f8c21/chapter/1">Chapter 1</a>
+      <a href="/comics/nano-machine-deadbeef/chapter/2">Chapter 2</a>
+      <a href="/comics/nano-machine-5b3f8c21/3">Chapter 3</a>
+      <a href="/comics/other-comic-11223344/chapter/99">Chapter 99</a>
+    """.trimIndent()
+    val parsed = com.example.data.remote.OnlineMangaService().parseAsuraChaptersHtml(html, manga)
+    assertEquals(listOf(1f, 2f, 3f), parsed.map { it.chapterNumber })
+    assertEquals("https://asurascans.com/comics/nano-machine-5b3f8c21/chapter/1", parsed[0].sourceUrl)
+    assertEquals("https://asurascans.com/comics/nano-machine-5b3f8c21/3", parsed[2].sourceUrl)
+    assertTrue(parsed.none { it.sourceUrl?.contains("other-comic") == true })
+  }
+
+  @Test
+  fun asuraChapterPageParserIgnoresGlobalSeriesCoversAndHandlesSplitRscChunks() {
+    val coverUrlsInHtml = (1..15).map { i ->
+      "https://cdn.asurascans.com/storage/media/${1000 + i}/conversions/01JCOVER$i-optimized.webp"
+    }
+    val seriesJson = (1..15).joinToString(",") { i ->
+      """{\"id\":$i,\"slug\":\"other-series-$i\",\"name\":\"Other Series $i\",\"thumb\":\"https:\/\/cdn.asurascans.com\/storage\/media\/${1000 + i}\/conversions\/01JCOVER$i-optimized.webp\"}"""
+    }
+    val page1 = "https://cdn.asurascans.com/asura-images/chapters/nano-machine/240/01.webp"
+    val page2 = "https://cdn.asurascans.com/asura-images/chapters/nano-machine/240/02.webp"
+    val page3 = "https://cdn.asurascans.com/asura-images/chapters/nano-machine/240/03.webp"
+
+    // Split the "pages" array right across two self.__next_f.push chunks and intentionally scramble `order`
+    val htmlWithSplitRsc = """
+      <html>
+        <head>
+          <meta property="og:image" content="${coverUrlsInHtml.first()}" />
+        </head>
+        <body>
+          <a href="/comics/other-series-1"><img src="${coverUrlsInHtml[0]}" alt="Other Series 1 poster" /></a>
+          <a href="/comics/other-series-2"><img src="${coverUrlsInHtml[1]}" alt="Other Series 2" /></a>
+          <script>self.__next_f.push([1,"1:{\"series\":[$seriesJson]}\n"])</script>
+          <script>self.__next_f.push([1,"5:{\"chapter\":{\"name\":240,\"pages\":[{\"order\":3,\"url\":\"$page3\"},{\"order\":1,"])</script>
+          <script>self.__next_f.push([1,"\"url\":\"$page1\"},{\"order\":2,\"url\":\"$page2\"}]}}"])</script>
+        </body>
+      </html>
+    """.trimIndent()
+
+    val pages = com.example.data.remote.AsuraChapterParser.parseChapterPagesFromHtml(
+      html = htmlWithSplitRsc,
+      knownCoverUrls = listOf(coverUrlsInHtml.first()),
+      expectedChapterNumber = 240f
+    )
+    assertEquals(listOf(page1, page2, page3), pages)
+
+    // Page containing ONLY manga covers (e.g., locked chapter or unrelated page) must return emptyList, NEVER covers!
+    val coversOnlyHtml = """
+      <html>
+        <head><meta property="og:image" content="${coverUrlsInHtml.first()}" /></head>
+        <body>
+          <div class="grid">
+            ${coverUrlsInHtml.mapIndexed { idx, u -> """<a href="/comics/manga-$idx"><img src="$u" alt="Manga $idx" /></a>""" }.joinToString("\n")}
+          </div>
+          <script>self.__next_f.push([1,"1:{\"series\":[$seriesJson]}"])</script>
+        </body>
+      </html>
+    """.trimIndent()
+    assertTrue(com.example.data.remote.AsuraChapterParser.parseChapterPagesFromHtml(coversOnlyHtml).isEmpty())
+
+    // Explicit `alt="chapter page N"` fallback excludes cover cards and orders numerically
+    val altImgsHtml = """
+      <html>
+        <body>
+          <a href="/comics/other-series-1"><img src="${coverUrlsInHtml[0]}" alt="Other Series 1 poster" /></a>
+          <div class="w-full mx-auto">
+            <img src="$page2" alt="chapter page 2" />
+            <img src="$page1" alt="chapter page 1" />
+          </div>
+        </body>
+      </html>
+    """.trimIndent()
+    assertEquals(listOf(page1, page2), com.example.data.remote.AsuraChapterParser.parseChapterPagesFromHtml(altImgsHtml))
+
+    // Poisoned cache detection matches cover variants and legacy asuracomic.net cached URLs
+    assertTrue(
+      com.example.data.remote.AsuraChapterParser.isLikelyPoisonedPageCache(
+        chapterUrl = "https://asurascans.com/comics/nano-machine/chapter/240",
+        cachedUrls = listOf("https://cdn.asurascans.com/storage/media/1001/conversions/01JCOVER1-optimized.webp"),
+        knownCoverUrls = listOf("https://cdn.asurascans.com/storage/media/1001/conversions/01JCOVER1-thumb-small.webp")
+      )
+    )
+    assertTrue(
+      com.example.data.remote.AsuraChapterParser.isLikelyPoisonedPageCache(
+        chapterUrl = "https://asurascans.com/comics/nano-machine/chapter/240",
+        cachedUrls = listOf("https://gg.asuracomic.net/storage/media/900101/01.webp"),
+        knownCoverUrls = emptyList()
+      )
+    )
+    assertFalse(
+      com.example.data.remote.AsuraChapterParser.isLikelyPoisonedPageCache(
+        chapterUrl = "https://asurascans.com/comics/nano-machine/chapter/240",
+        cachedUrls = listOf(page1, page2, page3),
+        knownCoverUrls = coverUrlsInHtml
+      )
+    )
+  }
+
+  @Test
+  fun asuraCatalogHtmlParsesComicsAndExcludesNovels() {
+    val html = """
+      <div class="grid">
+        <a href="/comics/nano-machine"><img src="https://cdn.asurascans.com/asura-images/covers/nm.webp" alt="Nano Machine" /><h3>Nano Machine</h3></a>
+        <a href="/novels/nano-machine-novel"><img src="https://cdn.asurascans.com/asura-images/covers/nm-novel.webp" alt="Nano Machine Novel" /><h3>Nano Machine Novel</h3></a>
+        <a href="/comics/nano-machine/chapter/240">Chapter 240</a>
+        <a href="/comics/nano-machine/241">Chapter 241</a>
+      </div>
+    """.trimIndent()
+    val parsed = com.example.data.remote.OnlineMangaService().parseAsuraCatalogHtml(html)
+    assertEquals(1, parsed.size)
+    assertEquals("Nano Machine", parsed[0].title)
+    assertEquals("https://asurascans.com/comics/nano-machine", parsed[0].sourceUrl)
+  }
+
+  @Test
+  fun asuraParserDecodesAstroIslandPropsAndExcludesCovers() {
+    val cover = "https://cdn.asurascans.com/storage/media/500/poster.webp"
+    val p1 = "https://cdn.asurascans.com/asura-images/chapters/nano-machine/12/01.webp"
+    val p2 = "https://cdn.asurascans.com/asura-images/chapters/nano-machine/12/02.webp"
+    val rawProps = """{"cover":[0,"$cover"],"chapter":[0,{"number":[0,12],"pages":[1,[[0,{"order":[0,2],"url":[0,"$p2"]}],[0,{"order":[0,1],"url":[0,"$p1"]}]]]}]}"""
+    val encodedProps = rawProps.replace("\"", "&quot;")
+    val html = """
+      <html>
+        <body>
+          <a href="/comics/other"><img src="$cover" alt="Other cover" /></a>
+          <astro-island component-url="/_astro/ChapterReader.js" props="$encodedProps"></astro-island>
+        </body>
+      </html>
+    """.trimIndent()
+    assertEquals(
+      listOf(p1, p2),
+      com.example.data.remote.AsuraChapterParser.parseChapterPagesFromHtml(html)
+    )
+  }
+
+  @Test
+  fun asuraParserResolvesNextRscReferencesAndUnwrapsNextImage() {
+    val p1 = "https://cdn.asurascans.com/asura-images/chapters/nm/5/01.webp"
+    val p2 = "https://cdn.asurascans.com/asura-images/chapters/nm/5/02.webp"
+    val html = """
+      <script>self.__next_f.push([1,"2a:[{\"order\":2,\"url\":\"$p2\"},{\"order\":1,\"url\":\"$p1\"}]\n"])</script>
+      <script>self.__next_f.push([1,"5:{\"chapter\":{\"number\":5,\"pages\":\"\$2a\"}}\n"])</script>
+    """.trimIndent()
+    assertEquals(
+      listOf(p1, p2),
+      com.example.data.remote.AsuraChapterParser.parseChapterPagesFromHtml(html, expectedChapterNumber = 5f)
+    )
+    assertEquals(
+      p1,
+      com.example.data.remote.AsuraChapterParser.normalizeMediaUrl(
+        "/_next/image?url=https%3A%2F%2Fcdn.asurascans.com%2Fasura-images%2Fchapters%2Fnm%2F5%2F01.webp&w=1080&q=75"
+      )
+    )
+  }
+
+  @Test
+  fun asuraParserUsesFilenameScopedJunkTokensAndDetectsLockedChapters() {
+    val parser = com.example.data.remote.AsuraChapterParser
+    assertFalse(parser.isCoverOrJunkUrl("https://cdn.asurascans.com/asura-images/chapters/banner-of-the-stars/12/01.webp"))
+    assertFalse(parser.isCoverOrJunkUrl("https://cdn.asurascans.com/asura-images/chapters/icon-of-sin/1/02.webp"))
+    assertTrue(parser.isCoverOrJunkUrl("https://cdn.asurascans.com/asura-images/covers/banner-of-the-stars.webp"))
+    assertTrue(parser.isCoverOrJunkUrl("https://cdn.asurascans.com/asura-images/chapters/nm/1/01-thumb-small.webp"))
+
+    assertTrue(parser.detectLockedOrEarlyAccess("<div>This chapter is locked. Subscribe to Asura Plus for early access.</div>"))
+    assertTrue(parser.detectLockedOrEarlyAccess("<p>Available to read for free in 3 hours</p>"))
+    assertFalse(parser.detectLockedOrEarlyAccess("<h1>Nano Machine - Chapter 240</h1><p>Next Chapter</p>"))
+  }
+
+  @Test
+  fun coverScaleAdaptsToMismatchedPostersAndCropsStandardPortraits() {
+    val frameW = com.example.ui.components.MANGA_POSTER_ASPECT_RATIO * 1000f
+    val frameH = 1000f
+    val adaptive = com.example.ui.components.CoverFitMode.ADAPTIVE
+    val crop = com.example.ui.components.ResolvedCoverScale.CROP
+    val fit = com.example.ui.components.ResolvedCoverScale.FIT_WITH_BACKDROP
+
+    // Standard portrait ratios (5:7, 3:4, 2:3) fill edge-to-edge
+    assertEquals(crop, com.example.ui.components.resolveCoverScale(500, 700, frameW, frameH, adaptive))
+    assertEquals(crop, com.example.ui.components.resolveCoverScale(600, 800, frameW, frameH, adaptive))
+    assertEquals(crop, com.example.ui.components.resolveCoverScale(600, 900, frameW, frameH, adaptive))
+
+    // Square, landscape banner, and ultra-tall posters fit completely over a backdrop
+    assertEquals(fit, com.example.ui.components.resolveCoverScale(500, 500, frameW, frameH, adaptive))
+    assertEquals(fit, com.example.ui.components.resolveCoverScale(1280, 720, frameW, frameH, adaptive))
+    assertEquals(fit, com.example.ui.components.resolveCoverScale(450, 800, frameW, frameH, adaptive))
+
+    // Explicit fit mode overrides
+    assertEquals(crop, com.example.ui.components.resolveCoverScale(1280, 720, frameW, frameH, com.example.ui.components.CoverFitMode.CROP))
+    assertEquals(fit, com.example.ui.components.resolveCoverScale(500, 700, frameW, frameH, com.example.ui.components.CoverFitMode.FIT))
+
+    // Compact thumbnail tolerance (1.32f) keeps 9:16 cropped while still fitting 1:1 square
+    assertEquals(crop, com.example.ui.components.resolveCoverScale(450, 800, frameW, frameH, adaptive, maxCropMismatch = 1.32f))
+    assertEquals(fit, com.example.ui.components.resolveCoverScale(500, 500, frameW, frameH, adaptive, maxCropMismatch = 1.32f))
+  }
+
+  @Test
+  fun srcsetPickerPrefersLargestNonSquareCover() {
+    assertEquals(
+      "https://ex.com/a-350x476.jpg",
+      com.example.data.remote.OnlineMangaService.pickBestSrcsetUrl(
+        "https://ex.com/a-110x150.jpg 110w, https://ex.com/a-150x150.jpg 150w, https://ex.com/a-350x476.jpg 350w"
+      )
+    )
+    assertEquals(
+      "https://ex.com/a-600x600.jpg",
+      com.example.data.remote.OnlineMangaService.pickBestSrcsetUrl(
+        "https://ex.com/a-150x150.jpg 150w, https://ex.com/a-600x600.jpg 600w"
+      )
+    )
+    assertEquals(
+      "https://ex.com/a-200x280.jpg",
+      com.example.data.remote.OnlineMangaService.pickBestSrcsetUrl(
+        "https://ex.com/a-400x400.jpg 400w, https://ex.com/a-200x280.jpg 200w"
+      )
+    )
+    assertEquals(
+      "https://ex.com/a-2x.jpg",
+      com.example.data.remote.OnlineMangaService.pickBestSrcsetUrl(
+        "data:image/gif;base64,R0lGODlh 100w, https://ex.com/a-1x.jpg 1x, https://ex.com/a-2x.jpg 2x"
+      )
+    )
+    assertEquals(null, com.example.data.remote.OnlineMangaService.pickBestSrcsetUrl("   "))
+  }
+
+  @Test
+  fun backupCodecRoundTripsPayloadAndPreservesOptions() {
+    val manga = com.example.data.local.MangaEntity(
+      id = "asura-nano",
+      title = "Nano Machine",
+      altTitle = "Nanomachine",
+      author = "Han-Joong-Wueol-Ya",
+      artist = "Guem-Gang-Bul-Gae",
+      coverDrawableName = "",
+      coverUrl = "https://cdn.asurascans.com/asura-images/covers/nm.webp",
+      sourceName = "ASURA",
+      sourceUrl = "https://asurascans.com/comics/nano-machine",
+      synopsis = "Murim martial arts story.",
+      genres = "Action, Murim",
+      comicType = "MANHWA",
+      status = "Ongoing",
+      rating = 9.4f,
+      views = "12M",
+      isFavorite = true,
+      readingStatus = "READING",
+      lastReadChapterId = "asura-nano-ch-42",
+      lastReadChapterNum = 42f,
+      lastReadPage = 14,
+      totalChapters = 240,
+      lastReadTimestamp = 1_765_000_000_000L,
+      downloadedChaptersCount = 5,
+      storageSizeBytes = 99_000L
+    )
+    val chapter = com.example.data.local.ChapterEntity(
+      id = "asura-nano-ch-42",
+      mangaId = "asura-nano",
+      chapterNumber = 42f,
+      title = "Chapter 42",
+      pageCount = 28,
+      releaseDate = "2026-01-01",
+      sourceUrl = "https://asurascans.com/comics/nano-machine/chapter/42",
+      pageUrlsJson = """["file:///data/secret"]""",
+      isRead = false,
+      readProgressPage = 14,
+      isDownloaded = true,
+      downloadProgress = 1f,
+      downloadSizeBytes = 20_000L,
+      downloadTimestamp = 1234L
+    )
+    val hist = com.example.data.local.HistoryEntity(
+      id = 77L,
+      mangaId = "asura-nano",
+      mangaTitle = "Nano Machine",
+      chapterId = "asura-nano-ch-42",
+      chapterNumber = 42f,
+      page = 14,
+      readTimestamp = 1_765_000_000_000L,
+      genres = "Action, Murim"
+    )
+    val prefs = com.example.data.backup.BackupPreferences(
+      readerMode = com.example.data.model.ReaderMode.MANGA_RTL,
+      readerBackground = com.example.data.model.ReaderBackground.SEPIA,
+      readerBrightness = 0.72f,
+      pageTransitionStyle = com.example.data.model.PageTransitionStyle.SMOOTH_SLIDE,
+      targetTranslationLang = com.example.data.model.TargetLanguage.JAPANESE,
+      amoledModeEnabled = false,
+      isOfflineOnlyMode = true
+    )
+    val payload = com.example.data.backup.BackupPayload(
+      appVersion = "1.0",
+      exportedAt = 1_765_000_123_456L,
+      includeLibrary = true,
+      includeProgress = true,
+      includePreferences = true,
+      mangas = listOf(manga),
+      chapters = listOf(chapter),
+      history = listOf(hist),
+      preferences = prefs
+    )
+
+    val json = com.example.data.backup.LibraryBackupCodec.encode(payload)
+    // Must never serialize volatile page caches, file:// URLs, or download flags
+    assertFalse(json.contains("pageUrlsJson"))
+    assertFalse(json.contains("file:///data/secret"))
+    assertFalse(json.contains("downloadedChaptersCount"))
+
+    val decoded = com.example.data.backup.LibraryBackupCodec.decode(json)
+    assertTrue(decoded is com.example.data.backup.BackupParseResult.Success)
+    val ok = (decoded as com.example.data.backup.BackupParseResult.Success).payload
+    assertEquals(0, decoded.skippedCount)
+    assertEquals(1_765_000_123_456L, ok.exportedAt)
+    assertEquals(1, ok.mangas.size)
+    assertEquals("Nano Machine", ok.mangas[0].title)
+    assertTrue(ok.mangas[0].isFavorite)
+    assertEquals("READING", ok.mangas[0].readingStatus)
+    assertEquals(0, ok.mangas[0].downloadedChaptersCount)
+    assertEquals(0L, ok.mangas[0].storageSizeBytes)
+    assertEquals(1, ok.chapters.size)
+    assertFalse(ok.chapters[0].isDownloaded)
+    assertEquals(null, ok.chapters[0].pageUrlsJson)
+    assertEquals(14, ok.chapters[0].readProgressPage)
+    assertEquals(1, ok.history.size)
+    assertEquals(0L, ok.history[0].id)
+    assertEquals(prefs, ok.preferences)
+
+    // Library-only export omits progress and preferences
+    val libOnlyJson = com.example.data.backup.LibraryBackupCodec.encode(
+      payload.copy(includeProgress = false, includePreferences = false)
+    )
+    val libOnly = (com.example.data.backup.LibraryBackupCodec.decode(libOnlyJson) as com.example.data.backup.BackupParseResult.Success).payload
+    assertTrue(libOnly.includeLibrary)
+    assertFalse(libOnly.includeProgress)
+    assertFalse(libOnly.includePreferences)
+    assertTrue(libOnly.chapters.isEmpty())
+    assertTrue(libOnly.history.isEmpty())
+    assertEquals(null, libOnly.preferences)
+    assertEquals(null, libOnly.mangas[0].lastReadChapterId)
+  }
+
+  @Test
+  fun backupCodecRejectsInvalidFilesAndSanitizesUntrustedFields() {
+    val codec = com.example.data.backup.LibraryBackupCodec
+    assertTrue(codec.decode("") is com.example.data.backup.BackupParseResult.Error)
+    assertTrue(codec.decode("{not-json") is com.example.data.backup.BackupParseResult.Error)
+    assertTrue(codec.decode("""{"name":"some-other-app","version":"1.0"}""") is com.example.data.backup.BackupParseResult.Error)
+    assertTrue(codec.decode("""{"app":"KuroManga","schemaVersion":99,"mangas":[]}""") is com.example.data.backup.BackupParseResult.Error)
+
+    // Bounded reader rejects oversized streams without reading past the limit
+    val tooBig = "a".repeat(64).byteInputStream()
+    assertEquals(null, codec.readBoundedUtf8(tooBig, maxBytes = 32))
+    assertEquals("hello", codec.readBoundedUtf8("hello".byteInputStream(), maxBytes = 32))
+
+    // Display name strips traversal slashes and control characters
+    assertEquals(".._.._backup.json", codec.sanitizeDisplayName("../../back\nup.json"))
+    assertEquals("Selected backup", codec.sanitizeDisplayName("   \u0000  "))
+
+    val untrusted = """
+      {
+        "app": "KuroManga",
+        "schemaVersion": 1,
+        "mangas": [
+          {
+            "id": "seed-1",
+            "title": "Old Local Seed",
+            "sourceName": "LOCAL",
+            "isFavorite": true
+          },
+          {
+            "id": "asura-1",
+            "title": "Return of Mount Hua",
+            "sourceName": "ASURA",
+            "sourceUrl": "https://asuracomic.net/series/return-of-mount-hua-12ab34cd",
+            "coverUrl": "javascript:alert(1)",
+            "coverDrawableName": "../etc/passwd",
+            "rating": 999.0,
+            "isFavorite": true,
+            "readingStatus": "READING"
+          },
+          {
+            "id": "ssrf-1",
+            "title": "Loopback Test",
+            "sourceName": "MANGADEX",
+            "sourceUrl": "http://127.0.0.1:8080/admin",
+            "coverUrl": "http://169.254.169.254/latest/meta-data"
+          }
+        ],
+        "chapters": [
+          {
+            "id": "asura-1-ch-5",
+            "mangaId": "asura-1",
+            "chapterNumber": 5,
+            "title": "Ch 5",
+            "sourceUrl": "https://asuracomic.net/series/return-of-mount-hua-12ab34cd/chapter/5",
+            "pageUrlsJson": "[\"https://evil.example/1.jpg\"]",
+            "isDownloaded": true,
+            "isRead": true,
+            "readProgressPage": 20
+          }
+        ],
+        "preferences": {
+          "readerMode": "UNKNOWN_MODE",
+          "readerBrightness": 5.5
+        }
+      }
+    """.trimIndent()
+
+    val res = codec.decode(untrusted) as com.example.data.backup.BackupParseResult.Success
+    assertEquals(1, res.skippedCount) // LOCAL skipped
+    assertEquals(2, res.payload.mangas.size)
+
+    val m1 = res.payload.mangas.first { it.id == "asura-1" }
+    assertEquals("https://asurascans.com/comics/return-of-mount-hua", m1.sourceUrl)
+    assertEquals(null, m1.coverUrl)
+    assertEquals("", m1.coverDrawableName)
+    assertEquals(10f, m1.rating, 0.001f)
+
+    val m2 = res.payload.mangas.first { it.id == "ssrf-1" }
+    assertEquals(null, m2.sourceUrl)
+    assertEquals(null, m2.coverUrl)
+
+    val ch = res.payload.chapters.single()
+    assertFalse(ch.isDownloaded)
+    assertEquals(null, ch.pageUrlsJson)
+    assertTrue(ch.sourceUrl?.contains("asurascans.com") == true)
+
+    assertEquals(com.example.data.model.ReaderMode.WEBTOON, res.payload.preferences?.readerMode)
+    assertEquals(1.0f, res.payload.preferences?.readerBrightness ?: 0f, 0.001f)
+  }
+
+  @Test
+  fun backupCodecMergeAndReplacePreserveDownloadsAndPickNewerProgress() {
+    val codec = com.example.data.backup.LibraryBackupCodec
+    val existingManga = com.example.data.local.MangaEntity(
+      id = "m1",
+      title = "Solo Leveling",
+      altTitle = "",
+      author = "Chugong",
+      artist = "Dubu",
+      coverDrawableName = "",
+      coverUrl = "https://cdn.example/live.webp",
+      sourceName = "ASURA",
+      sourceUrl = "https://asurascans.com/comics/solo-leveling",
+      synopsis = "Live synopsis",
+      genres = "Action",
+      comicType = "MANHWA",
+      status = "Completed",
+      rating = 9.5f,
+      views = "50M",
+      isFavorite = true,
+      readingStatus = "READING",
+      lastReadChapterId = "m1-ch-10",
+      lastReadChapterNum = 10f,
+      lastReadPage = 5,
+      totalChapters = 179,
+      lastReadTimestamp = 2_000L,
+      downloadedChaptersCount = 3,
+      storageSizeBytes = 12_345_678L
+    )
+    val incomingOlder = existingManga.copy(
+      coverUrl = "https://cdn.example/old.webp",
+      isFavorite = false,
+      readingStatus = "PLAN_TO_READ",
+      lastReadChapterId = "m1-ch-4",
+      lastReadChapterNum = 4f,
+      lastReadPage = 2,
+      lastReadTimestamp = 1_000L,
+      downloadedChaptersCount = 0,
+      storageSizeBytes = 0L
+    )
+    val incomingNewer = incomingOlder.copy(
+      readingStatus = "COMPLETED",
+      lastReadChapterId = "m1-ch-179",
+      lastReadChapterNum = 179f,
+      lastReadPage = 40,
+      lastReadTimestamp = 5_000L
+    )
+
+    val mergedOlder = codec.mergeManga(existingManga, incomingOlder, includeLibrary = true, includeProgress = true)
+    assertTrue(mergedOlder.isFavorite)
+    assertEquals("READING", mergedOlder.readingStatus)
+    assertEquals("m1-ch-10", mergedOlder.lastReadChapterId)
+    assertEquals(3, mergedOlder.downloadedChaptersCount)
+    assertEquals(12_345_678L, mergedOlder.storageSizeBytes)
+
+    val mergedNewer = codec.mergeManga(existingManga, incomingNewer, includeLibrary = true, includeProgress = true)
+    assertTrue(mergedNewer.isFavorite)
+    assertEquals("COMPLETED", mergedNewer.readingStatus)
+    assertEquals("m1-ch-179", mergedNewer.lastReadChapterId)
+    assertEquals(40, mergedNewer.lastReadPage)
+    assertEquals(3, mergedNewer.downloadedChaptersCount)
+
+    val replaced = codec.replaceManga(existingManga, incomingOlder, includeLibrary = true, includeProgress = true)
+    assertFalse(replaced.isFavorite)
+    assertEquals("PLAN_TO_READ", replaced.readingStatus)
+    assertEquals("m1-ch-4", replaced.lastReadChapterId)
+    assertEquals(3, replaced.downloadedChaptersCount)
+    assertEquals(12_345_678L, replaced.storageSizeBytes)
+
+    val existingCh = com.example.data.local.ChapterEntity(
+      id = "m1-ch-10",
+      mangaId = "m1",
+      chapterNumber = 10f,
+      title = "Ch 10",
+      pageCount = 25,
+      releaseDate = "",
+      pageUrlsJson = """["local/1.jpg"]""",
+      isRead = true,
+      readProgressPage = 25,
+      isDownloaded = true,
+      downloadProgress = 1f,
+      downloadSizeBytes = 5_000L,
+      downloadTimestamp = 999L
+    )
+    val incomingCh = existingCh.copy(
+      pageUrlsJson = null,
+      isRead = false,
+      readProgressPage = 3,
+      isDownloaded = false,
+      downloadSizeBytes = 0L
+    )
+    val chMerged = codec.mergeChapter(existingCh, incomingCh, replace = false)
+    assertTrue(chMerged.isRead)
+    assertEquals(25, chMerged.readProgressPage)
+    assertTrue(chMerged.isDownloaded)
+    assertEquals("""["local/1.jpg"]""", chMerged.pageUrlsJson)
+
+    val chReplaced = codec.mergeChapter(existingCh, incomingCh, replace = true)
+    assertFalse(chReplaced.isRead)
+    assertEquals(3, chReplaced.readProgressPage)
+    assertTrue(chReplaced.isDownloaded)
+
+    val deduped = codec.deduplicateHistory(
+      listOf(
+        com.example.data.local.HistoryEntity(1, "m1", "Solo", "c1", 1f, 3, 100L, "Action"),
+        com.example.data.local.HistoryEntity(2, "m1", "Solo", "c1", 1f, 9, 200L, "Action"),
+        com.example.data.local.HistoryEntity(3, "m1", "Solo", "c2", 2f, 1, 150L, "Action")
+      )
+    )
+    assertEquals(listOf("c1", "c2"), deduped.map { it.chapterId })
+    assertEquals(9, deduped[0].page)
   }
 }

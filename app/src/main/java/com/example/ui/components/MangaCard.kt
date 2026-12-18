@@ -60,7 +60,7 @@ fun MangaCard(
     Box(
       modifier = Modifier
         .fillMaxWidth()
-        .aspectRatio(0.68f)
+        .aspectRatio(MANGA_POSTER_ASPECT_RATIO)
         .clip(coverShape)
         .background(MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -68,7 +68,7 @@ fun MangaCard(
         coverUrl = manga.coverUrl,
         coverDrawableName = manga.coverDrawableName,
         contentDescription = manga.title,
-        contentScale = ContentScale.Crop,
+        fitMode = CoverFitMode.ADAPTIVE,
         modifier = Modifier.fillMaxSize()
       )
 
@@ -120,7 +120,10 @@ fun MangaCard(
                   color = Color(0xFFE2E4EA),
                   fontSize = 9.sp,
                   fontWeight = FontWeight.Medium,
-                  lineHeight = 11.sp
+                  lineHeight = 11.sp,
+                  maxLines = 1,
+                  softWrap = false,
+                  overflow = TextOverflow.Ellipsis
                 )
               }
             }
@@ -139,7 +142,10 @@ fun MangaCard(
                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                 fontSize = 9.sp,
                 fontWeight = FontWeight.SemiBold,
-                lineHeight = 11.sp
+                lineHeight = 11.sp,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
               )
             }
           } else if (manga.isFavorite) {
@@ -184,9 +190,12 @@ fun MangaCard(
       lineHeight = 16.sp,
       fontWeight = FontWeight.Medium,
       color = MaterialTheme.colorScheme.onBackground,
+      minLines = 2,
       maxLines = 2,
       overflow = TextOverflow.Ellipsis,
-      modifier = Modifier.padding(horizontal = 1.dp)
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 1.dp)
     )
 
     Spacer(modifier = Modifier.height(2.dp))

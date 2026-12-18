@@ -88,7 +88,7 @@ enum class OnlineSource(
   val baseUrl: String
 ) {
   ALL("ALL", "All Sources", "🌐", ""),
-  ASURA("ASURA", "AsuraComic", "⚔️", "https://asuracomic.net"),
+  ASURA("ASURA", "Asura Scans", "⚔️", "https://asurascans.com"),
   MANGAMELON("MANGAMELON", "MangaMelon", "🍈", "https://mangamelon.com"),
   MANGAPILL("MANGAPILL", "MangaPill", "💊", "https://mangapill.com"),
   WEEBCENTRAL("WEEBCENTRAL", "WeebCentral", "⚡", "https://weebcentral.com"),

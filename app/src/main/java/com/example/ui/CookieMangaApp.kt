@@ -1,6 +1,8 @@
 package com.example.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -47,6 +49,7 @@ import com.example.data.model.OnlineSource
 import com.example.data.remote.AppUpdateState
 import com.example.ui.components.AdFreeInfoDialog
 import com.example.ui.components.AppUpdateAvailableDialog
+import com.example.ui.components.BackupRestoreSheet
 import com.example.ui.components.KuroSideDrawerSheet
 import com.example.ui.components.SourceDiagnosticsSheet
 import com.example.ui.components.SourceVerifyDialog
@@ -108,12 +111,29 @@ fun KuroMangaApp(
   val amoledMode by viewModel.amoledModeEnabled.collectAsStateWithLifecycle()
   val readerMode by viewModel.readerMode.collectAsStateWithLifecycle()
   val adsBlockedCount by viewModel.adsBlockedCount.collectAsStateWithLifecycle()
+  val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
 
   val context = LocalContext.current
   val clipboardManager = LocalClipboardManager.current
   val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
   val scope = rememberCoroutineScope()
   var showAdFreeDialog by remember { mutableStateOf(false) }
+
+  val exportBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.CreateDocument("application/json")
+  ) { uri ->
+    if (uri != null) {
+      viewModel.exportBackupToUri(uri)
+    }
+  }
+
+  val importBackupLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
+  ) { uri ->
+    if (uri != null) {
+      viewModel.inspectBackupUri(uri)
+    }
+  }
 
   val showChrome = currentScreen !in listOf(AppScreen.READER, AppScreen.MANGA_DETAILS)
   val openDrawer: () -> Unit = { scope.launch { drawerState.open() } }
@@ -198,7 +218,12 @@ fun KuroMangaApp(
         onCheckUpdates = { viewModel.checkForAppUpdates(manual = true) },
         onToggleOfflineMode = { viewModel.toggleOfflineMode() },
         onToggleAmoledMode = { viewModel.toggleAmoledMode() },
-        onSelectReaderMode = { mode -> viewModel.setReaderMode(mode) }
+        onSelectReaderMode = { mode -> viewModel.setReaderMode(mode) },
+        lastBackupTimestamp = backupUiState.lastBackupTimestamp,
+        onOpenBackupRestore = {
+          closeDrawer()
+          viewModel.openBackupSheet()
+        }
       )
     }
   ) {
@@ -297,6 +322,7 @@ fun KuroMangaApp(
             onOpenDetails = { mangaId -> viewModel.openMangaDetails(mangaId) },
             onResumeHistory = { mangaId, chId, page -> viewModel.openReader(mangaId, chId, page) },
             onOpenDrawer = openDrawer,
+            onOpenBackupRestore = { viewModel.openBackupSheet() },
             modifier = screenModifier
           )
         }
@@ -360,6 +386,34 @@ fun KuroMangaApp(
         clipboardManager.setText(AnnotatedString(viewModel.getDiagnosticsLog()))
       },
       onDismiss = { viewModel.dismissDiagnosticsSheet() }
+    )
+  }
+
+  if (backupUiState.isSheetOpen) {
+    BackupRestoreSheet(
+      state = backupUiState,
+      onUpdateOptions = { viewModel.updateBackupOptions(it) },
+      onRequestExport = {
+        try {
+          exportBackupLauncher.launch(viewModel.suggestedBackupFileName())
+        } catch (_: Exception) {
+          viewModel.reportBackupError("No file picker is available on this device.")
+        }
+      },
+      onRequestImport = {
+        try {
+          importBackupLauncher.launch(
+            arrayOf("application/json", "text/plain", "application/octet-stream")
+          )
+        } catch (_: Exception) {
+          viewModel.reportBackupError("No file picker is available on this device.")
+        }
+      },
+      onInspectSafetySnapshot = { viewModel.inspectSafetySnapshot() },
+      onSelectRestoreMode = { viewModel.setRestoreMode(it) },
+      onCancelImport = { viewModel.cancelPendingImport() },
+      onConfirmImport = { viewModel.confirmPendingImport() },
+      onDismiss = { viewModel.dismissBackupSheet() }
     )
   }
 }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -286,7 +287,8 @@ private fun LeaderboardRowItem(
 
     Box(
       modifier = Modifier
-        .size(width = 36.dp, height = 50.dp)
+        .width(38.dp)
+        .aspectRatio(MANGA_POSTER_ASPECT_RATIO)
         .clip(RoundedCornerShape(6.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -294,7 +296,8 @@ private fun LeaderboardRowItem(
         coverUrl = manga.coverUrl,
         coverDrawableName = manga.coverDrawableName,
         contentDescription = manga.title,
-        contentScale = ContentScale.Crop,
+        fitMode = CoverFitMode.ADAPTIVE,
+        maxCropMismatch = 1.32f,
         modifier = Modifier.fillMaxSize()
       )
     }

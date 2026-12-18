@@ -42,6 +42,41 @@ data class SourceVerifyRequest(
   val reason: String = "Verification required"
 )
 
+enum class ChapterFetchFailure(val headline: String) {
+  CLOUDFLARE_REQUIRED("Verification Needed"),
+  LOCKED_CHAPTER("Chapter Locked / Early Access"),
+  NOT_FOUND_OR_REDIRECT("Chapter Link Moved"),
+  PARSER_EMPTY("Could Not Extract Pages"),
+  RENDERER_COOLDOWN("Browser Engine Resting"),
+  NETWORK_OR_TIMEOUT("Connection Timed Out")
+}
+
+data class ChapterPagesResult(
+  val pages: List<String> = emptyList(),
+  val resolvedUrl: String? = null,
+  val resolvedSource: OnlineSource? = null,
+  val failureKind: ChapterFetchFailure? = null,
+  val userMessage: String? = null,
+  val debugDetail: String? = null,
+  val httpStatus: Int? = null,
+  val pageTitle: String? = null,
+  val imageCount: Int = 0
+) {
+  val isSuccess: Boolean get() = pages.isNotEmpty()
+}
+
+data class ChapterVerifyRequest(
+  val chapterId: String,
+  val mangaId: String,
+  val chapterTitle: String,
+  val chapterNumber: Float,
+  val source: OnlineSource,
+  val url: String,
+  val seriesUrl: String = "",
+  val knownCoverUrls: List<String> = emptyList(),
+  val reason: String = "Verify or capture chapter pages"
+)
+
 data class SourceCatalogUpdate(
   val source: OnlineSource,
   val mangas: List<MangaEntity>,
@@ -70,7 +105,8 @@ data class WebExtractionResult(
   val linkCount: Int = 0,
   val imageCount: Int = 0,
   val textLength: Int = 0,
-  val sampleLinks: String = ""
+  val sampleLinks: String = "",
+  val htmlSnapshot: String? = null
 )
 
 object SourceDiagnosticsFormatter {

@@ -138,103 +138,109 @@ fun MangaDetailsScreen(
         Box(
           modifier = Modifier
             .fillMaxWidth()
-            .height(276.dp)
+            .heightIn(min = 276.dp)
         ) {
           MangaCoverImage(
             coverUrl = currentManga.coverUrl,
             coverDrawableName = currentManga.coverDrawableName,
-            contentDescription = currentManga.title,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+            contentDescription = null,
+            fitMode = com.example.ui.components.CoverFitMode.CROP,
+            blurRadius = 18.dp,
+            modifier = Modifier.matchParentSize()
           )
           Box(
             modifier = Modifier
-              .fillMaxSize()
+              .matchParentSize()
               .background(
                 Brush.verticalGradient(
                   listOf(
-                    bg.copy(alpha = 0.55f),
-                    bg.copy(alpha = 0.86f),
+                    bg.copy(alpha = 0.58f),
+                    bg.copy(alpha = 0.88f),
                     bg
                   )
                 )
               )
           )
 
-          // Top bar (Back + Bookmark only; respects status bar inset)
-          Row(
+          Column(
             modifier = Modifier
               .fillMaxWidth()
               .statusBarsPadding()
-              .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
           ) {
-            IconButton(
-              onClick = onBack,
+            // Top bar (Back + Bookmark only; respects status bar inset)
+            Row(
               modifier = Modifier
-                .clip(CircleShape)
-                .background(bg.copy(alpha = 0.45f))
-                .testTag("details_back_button")
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
             ) {
-              Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                contentDescription = "Back",
-                tint = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(21.dp)
-              )
+              IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                  .clip(CircleShape)
+                  .background(bg.copy(alpha = 0.45f))
+                  .testTag("details_back_button")
+              ) {
+                Icon(
+                  imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                  contentDescription = "Back",
+                  tint = MaterialTheme.colorScheme.onBackground,
+                  modifier = Modifier.size(21.dp)
+                )
+              }
+
+              IconButton(
+                onClick = { viewModel.toggleFavorite(currentManga.id) },
+                modifier = Modifier
+                  .clip(CircleShape)
+                  .background(bg.copy(alpha = 0.45f))
+                  .testTag("details_favorite_button")
+              ) {
+                Icon(
+                  imageVector = if (currentManga.isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                  contentDescription = if (currentManga.isFavorite) "Remove bookmark" else "Bookmark",
+                  tint = if (currentManga.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                  modifier = Modifier.size(21.dp)
+                )
+              }
             }
 
-            IconButton(
-              onClick = { viewModel.toggleFavorite(currentManga.id) },
+            Spacer(modifier = Modifier.height(24.dp))
+
+            // Clean cover + title metadata
+            Row(
               modifier = Modifier
-                .clip(CircleShape)
-                .background(bg.copy(alpha = 0.45f))
-                .testTag("details_favorite_button")
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 14.dp),
+              verticalAlignment = Alignment.Bottom
             ) {
-              Icon(
-                imageVector = if (currentManga.isFavorite) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                contentDescription = if (currentManga.isFavorite) "Remove bookmark" else "Bookmark",
-                tint = if (currentManga.isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.size(21.dp)
-              )
-            }
-          }
+              Box(
+                modifier = Modifier
+                  .width(104.dp)
+                  .aspectRatio(com.example.ui.components.MANGA_POSTER_ASPECT_RATIO)
+                  .clip(RoundedCornerShape(10.dp))
+                  .background(MaterialTheme.colorScheme.surfaceContainerLow)
+              ) {
+                MangaCoverImage(
+                  coverUrl = currentManga.coverUrl,
+                  coverDrawableName = currentManga.coverDrawableName,
+                  contentDescription = currentManga.title,
+                  fitMode = com.example.ui.components.CoverFitMode.ADAPTIVE,
+                  modifier = Modifier.fillMaxSize()
+                )
+              }
 
-          // Clean cover + title metadata
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .align(Alignment.BottomStart)
-              .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.Bottom
-          ) {
-            Box(
-              modifier = Modifier
-                .width(96.dp)
-                .aspectRatio(0.68f)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            ) {
-              MangaCoverImage(
-                coverUrl = currentManga.coverUrl,
-                coverDrawableName = currentManga.coverDrawableName,
-                contentDescription = currentManga.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-              )
-            }
+              Spacer(modifier = Modifier.width(16.dp))
 
-            Spacer(modifier = Modifier.width(16.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = currentManga.title,
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-              )
+              Column(modifier = Modifier.weight(1f)) {
+                Text(
+                  text = currentManga.title,
+                  style = MaterialTheme.typography.titleLarge,
+                  color = MaterialTheme.colorScheme.onBackground,
+                  maxLines = 3,
+                  overflow = TextOverflow.Ellipsis
+                )
 
               if (currentManga.altTitle.isNotBlank()) {
                 Spacer(modifier = Modifier.height(3.dp))
@@ -280,6 +286,7 @@ fun MangaDetailsScreen(
                 )
               }
             }
+          }
           }
         }
       }

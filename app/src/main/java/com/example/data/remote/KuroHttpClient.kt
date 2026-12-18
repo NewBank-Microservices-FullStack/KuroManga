@@ -138,7 +138,8 @@ object KuroHttpClient {
 
     if (original.header("Referer") == null && !host.startsWith("api.mangadex.org")) {
       val referer = when {
-        host.contains("asuracomic") || host.contains("asurascans") -> "https://asuracomic.net/"
+        host.contains("asurascans") -> "https://asurascans.com/"
+        host.contains("asuracomic") -> "https://asuracomic.net/"
         host.contains("mangamelon") -> "https://mangamelon.com/"
         host.contains("mangadex") -> "https://mangadex.org/"
         host.contains("mangapill") || host.contains("readdetectiveconan") -> "https://mangapill.com/"

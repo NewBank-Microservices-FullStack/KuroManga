@@ -85,7 +85,7 @@ object SourceParsers {
     val trimmed = query.trim()
     val enc = if (trimmed.isNotBlank()) URLEncoder.encode(trimmed, "UTF-8") else ""
     return when (source) {
-      OnlineSource.ASURA -> if (enc.isNotBlank()) "https://asuracomic.net/series?page=1&name=$enc" else "https://asuracomic.net/series?page=1"
+      OnlineSource.ASURA -> if (enc.isNotBlank()) "https://asurascans.com/browse?search=$enc" else "https://asurascans.com/browse"
       OnlineSource.MANGAMELON -> if (enc.isNotBlank()) "https://mangamelon.com/?s=$enc&post_type=wp-manga" else "https://mangamelon.com/"
       OnlineSource.MANGADEX -> if (enc.isNotBlank()) {
         "https://mangadex.org/titles?q=$enc&translatedLang=en"
@@ -94,7 +94,7 @@ object SourceParsers {
       }
       OnlineSource.WEEBCENTRAL -> if (enc.isNotBlank()) "https://weebcentral.com/search?text=$enc" else "https://weebcentral.com/"
       OnlineSource.MANGAPILL -> if (enc.isNotBlank()) "https://mangapill.com/search?q=$enc" else "https://mangapill.com/"
-      OnlineSource.ALL -> "https://asuracomic.net/"
+      OnlineSource.ALL -> "https://asurascans.com/"
     }
   }
 
@@ -148,12 +148,12 @@ object SourceParsers {
   }
 
   fun buildAsuraApiUrl(page: Int, query: String): String {
-    val builder = "https://gg.asuracomic.net/api/series".toHttpUrl().newBuilder()
+    val builder = "https://api.asurascans.com/comics".toHttpUrl().newBuilder()
       .addQueryParameter("page", page.coerceAtLeast(1).toString())
       .addQueryParameter("order", "update")
     val trimmed = query.trim()
     if (trimmed.isNotBlank()) {
-      builder.addQueryParameter("name", trimmed)
+      builder.addQueryParameter("search", trimmed)
     }
     return builder.build().toString()
   }
@@ -161,13 +161,19 @@ object SourceParsers {
   fun buildAsuraApiSearchUrls(page: Int, query: String): List<String> {
     val p = page.coerceAtLeast(1).toString()
     val trimmed = query.trim()
-    if (trimmed.isBlank()) return listOf(buildAsuraApiUrl(page, ""))
-    val base = "https://gg.asuracomic.net/api/series".toHttpUrl()
+    if (trimmed.isBlank()) {
+      return listOf(
+        buildAsuraApiUrl(page, ""),
+        "https://asurascans.com/api/comics?page=$p"
+      ).distinct()
+    }
+    val apiBase = "https://api.asurascans.com/comics".toHttpUrl()
+    val siteBase = "https://asurascans.com/api/comics".toHttpUrl()
     return listOf(
       buildAsuraApiUrl(page, trimmed),
-      base.newBuilder().addQueryParameter("page", p).addQueryParameter("name", trimmed).build().toString(),
-      base.newBuilder().addQueryParameter("page", p).addQueryParameter("search", trimmed).build().toString(),
-      base.newBuilder().addQueryParameter("page", p).addQueryParameter("q", trimmed).build().toString()
+      apiBase.newBuilder().addQueryParameter("page", p).addQueryParameter("q", trimmed).build().toString(),
+      siteBase.newBuilder().addQueryParameter("page", p).addQueryParameter("search", trimmed).build().toString(),
+      siteBase.newBuilder().addQueryParameter("page", p).addQueryParameter("q", trimmed).build().toString()
     ).distinct()
   }
 
@@ -176,6 +182,9 @@ object SourceParsers {
   )
 
   private val BOILERPLATE_ALT_PARTS = setOf(
+    "asura scans live",
+    "asura scans",
+    "asurascans",
     "asuracomic live",
     "asuracomic",
     "korean manhwa",
@@ -233,6 +242,7 @@ object SourceParsers {
     val low = raw.trim().lowercase()
     return low.isBlank() ||
       low in BOILERPLATE_ALT_PARTS ||
+      low.startsWith("asura scans live") ||
       low.startsWith("asuracomic live") ||
       low.startsWith("mangamelon live") ||
       low.startsWith("mangamelon free") ||
@@ -500,37 +510,46 @@ object SourceParsers {
   }
 
   /**
-   * Parses AsuraComic's JSON backend (`gg.asuracomic.net/api/series`), handling both
-   * `{ "data": [...] }` and `{ "series": [...] }` envelopes.
+   * Parses Asura Scans' JSON backend (`api.asurascans.com/comics` / `asurascans.com/api/comics`),
+   * handling `{ "data": [...] }`, `{ "comics": [...] }`, and `{ "series": [...] }` envelopes.
    */
   fun parseAsuraApiJson(body: String, maxItems: Int = 100): List<MangaEntity> {
     val arr = when (val root = parseJson(body)) {
       is JsonNode.Arr -> root.items
-      is JsonNode.Obj -> (root.arr("data") ?: root.arr("series"))?.items ?: return emptyList()
+      is JsonNode.Obj -> (root.arr("data") ?: root.arr("comics") ?: root.arr("series") ?: root.arr("results"))?.items ?: return emptyList()
       else -> return emptyList()
     }
     val out = mutableListOf<MangaEntity>()
     val seen = mutableSetOf<String>()
     for (node in arr) {
       val obj = node as? JsonNode.Obj ?: continue
+      val itemType = obj.str("type").ifBlank { obj.str("series_type") }.lowercase()
+      if (itemType == "novel" || itemType == "webnovel" || itemType == "light_novel") continue
       val slug = obj.str("slug").trim('/')
       val name = obj.str("name").ifBlank { obj.str("title") }
       if (slug.isBlank() || name.isBlank() || !seen.add(slug)) continue
-      val cover = obj.str("thumb")
+      val rawCover = obj.str("cover_url")
+        .ifBlank { obj.str("coverUrl") }
         .ifBlank { obj.str("cover") }
+        .ifBlank { obj.str("cover_image") }
+        .ifBlank { obj.str("thumb") }
+        .ifBlank { obj.str("thumbnail") }
         .ifBlank { obj.str("poster") }
+        .ifBlank { obj.str("image") }
         .ifBlank { null }
+      val cover = rawCover?.let { AsuraChapterParser.normalizeMediaUrl(it) ?: it }
       val status = obj.obj("status")?.str("name")?.ifBlank { null }
         ?: obj.str("status").ifBlank { null }
         ?: "Ongoing"
       val rating = obj.num("rating", 4.9).toFloat().let { if (it in 0.1f..5.0f) it else (it / 2f).coerceIn(3.5f, 5.0f) }
       val desc = obj.str("description")
         .ifBlank { obj.str("summary") }
+        .ifBlank { obj.str("synopsis") }
         .replace(Regex("<[^>]*>"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
         .take(900)
-        .ifBlank { "Loaded live from AsuraComic." }
+        .ifBlank { "Loaded live from Asura Scans." }
       val genres = obj.arr("genres")?.items?.take(4)?.mapNotNull { g ->
         when (g) {
           is JsonNode.Obj -> g.str("name").ifBlank { null }
@@ -543,20 +562,20 @@ object SourceParsers {
         MangaEntity(
           id = "asura-${slug.replace(Regex("[^a-zA-Z0-9_-]"), "-")}",
           title = name,
-          altTitle = "AsuraComic Live • Korean Manhwa",
+          altTitle = "Asura Scans Live • Korean Manhwa",
           author = obj.str("author").ifBlank { "Asura Scans" },
           artist = obj.str("artist").ifBlank { "Asura Studio" },
           coverDrawableName = "cover_shadow_hunter",
           coverUrl = cover,
           sourceName = "ASURA",
-          sourceUrl = "https://asuracomic.net/series/$slug",
+          sourceUrl = "https://asurascans.com/comics/$slug",
           synopsis = desc,
           genres = genres,
           comicType = "MANHWA",
           status = status,
           rating = rating,
           views = "Asura Live",
-          totalChapters = obj.int("chapters_count", 0)
+          totalChapters = obj.int("chapters_count", 0).takeIf { it > 0 } ?: obj.int("chapter_count", 0)
         )
       )
       if (out.size >= maxItems) break

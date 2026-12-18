@@ -37,21 +37,39 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import android.content.ClipData
+import android.content.ClipboardManager
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BrokenImage
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -93,7 +111,10 @@ import com.example.data.model.ReaderMode
 import com.example.data.model.ReaderProgressHelper
 import com.example.data.model.ReaderSeekRequest
 import com.example.data.model.TargetLanguage
+import com.example.data.remote.AsuraChapterParser
+import com.example.data.remote.ChapterFetchFailure
 import com.example.ui.MangaViewModel
+import com.example.ui.components.ChapterVerifyDialog
 import com.example.ui.components.GenreChip
 import com.example.ui.screens.reader.LiveWebComicPageItem
 import com.example.ui.screens.reader.MangaPanelItem
@@ -105,6 +126,8 @@ import com.example.ui.screens.reader.VoiceReaderSettingsSheetContent
 import com.example.ui.screens.reader.smoothPageTransition
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceVariantDark
+import com.example.ui.theme.CoralRose
+import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.ReaderAmoledBg
 import com.example.ui.theme.ReaderLightBg
@@ -144,6 +167,10 @@ fun ReaderScreen(
   val isLoadingChapters by viewModel.isLoadingChapters.collectAsStateWithLifecycle()
   val isResolvingTarget by viewModel.isResolvingReaderTarget.collectAsStateWithLifecycle()
   val readerPageError by viewModel.readerPageError.collectAsStateWithLifecycle()
+  val readerPageDebugDetail by viewModel.readerPageDebugDetail.collectAsStateWithLifecycle()
+  val readerFailureKind by viewModel.readerFailureKind.collectAsStateWithLifecycle()
+  val readerResolvedChapterUrl by viewModel.readerResolvedChapterUrl.collectAsStateWithLifecycle()
+  val activeChapterVerifyRequest by viewModel.activeChapterVerifyRequest.collectAsStateWithLifecycle()
   val readerStatusMessage by viewModel.readerStatusMessage.collectAsStateWithLifecycle()
   val isSwitchingServer by viewModel.isSwitchingServer.collectAsStateWithLifecycle()
   val voiceState by viewModel.voiceReaderState.collectAsStateWithLifecycle()
@@ -155,7 +182,13 @@ fun ReaderScreen(
   val context = LocalContext.current
 
   val isContentMissing = manga == null || chapter == null || isResolvingTarget
-  val barsVisible = showControls || showSettingsSheet || showVoiceSheet || isContentMissing
+  val chapterHasExternal = chapter != null && (
+    !chapter!!.sourceUrl.isNullOrBlank() ||
+      !chapter!!.pageUrlsJson.isNullOrBlank() ||
+      chapter!!.isDownloaded
+    )
+  val isPageErrorState = !isContentMissing && chapterHasExternal && !isLoadingPages && activePageUrls.isEmpty()
+  val barsVisible = showControls || showSettingsSheet || showVoiceSheet || isContentMissing || isPageErrorState
 
   ImmersiveSystemBarsEffect(
     barsVisible = barsVisible,
@@ -282,9 +315,11 @@ fun ReaderScreen(
           Column(horizontalAlignment = Alignment.CenterHorizontally) {
             CircularProgressIndicator(color = CookieGold, strokeWidth = 3.dp)
             Spacer(modifier = Modifier.height(14.dp))
+            val displaySource = OnlineSource.fromCode(currentManga.sourceName)
+              .takeIf { it != OnlineSource.ALL }?.displayName ?: currentManga.sourceName
             Text(
-              text = "Streaming pages from ${currentManga.sourceName}...",
-              color = Color.White,
+              text = "Streaming pages from $displaySource...",
+              color = textColor,
               fontSize = 14.sp,
               fontWeight = FontWeight.SemiBold
             )
@@ -299,92 +334,221 @@ fun ReaderScreen(
       }
 
       hasExternalOrLocalPages && !isLoadingPages && activePageUrls.isEmpty() -> {
-        Box(
-          modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-          contentAlignment = Alignment.Center
-        ) {
+        var copiedDiag by remember(readerPageDebugDetail) { mutableStateOf(false) }
+        LaunchedEffect(copiedDiag) {
+          if (copiedDiag) {
+            delay(2_000L)
+            copiedDiag = false
+          }
+        }
+        val (statusIcon, statusAccent) = when (readerFailureKind) {
+          ChapterFetchFailure.LOCKED_CHAPTER -> Icons.Default.Lock to CookieGold
+          ChapterFetchFailure.CLOUDFLARE_REQUIRED -> Icons.Default.VerifiedUser to ElectricCyan
+          ChapterFetchFailure.NOT_FOUND_OR_REDIRECT -> Icons.Default.LinkOff to CoralRose
+          ChapterFetchFailure.RENDERER_COOLDOWN -> Icons.Default.Refresh to CookieGold
+          ChapterFetchFailure.PARSER_EMPTY -> Icons.Default.BrokenImage to CoralRose
+          ChapterFetchFailure.NETWORK_OR_TIMEOUT, null -> Icons.Default.CloudOff to CoralRose
+        }
+        val rawChapterUrl = readerResolvedChapterUrl?.takeIf { it.isNotBlank() } ?: currentChapter.sourceUrl
+        val directChapterUrl = if (!rawChapterUrl.isNullOrBlank() && AsuraChapterParser.isAsuraUrl(rawChapterUrl)) {
+          AsuraChapterParser.normalizeAsuraChapterUrl(rawChapterUrl, currentManga.sourceUrl.orEmpty()).ifBlank { rawChapterUrl }
+        } else {
+          rawChapterUrl
+        }
+        val hasHttpUrl = !directChapterUrl.isNullOrBlank() &&
+          (directChapterUrl.startsWith("http://", ignoreCase = true) || directChapterUrl.startsWith("https://", ignoreCase = true))
+
+        Box(modifier = Modifier.fillMaxSize()) {
           Column(
+            modifier = Modifier
+              .fillMaxSize()
+              .verticalScroll(rememberScrollState())
+              .statusBarsPadding()
+              .navigationBarsPadding()
+              .padding(horizontal = 24.dp, vertical = 60.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
           ) {
-            Text(
-              text = "Could Not Stream Chapter Pages",
-              style = MaterialTheme.typography.titleMedium,
-              color = Color.White,
-              fontWeight = FontWeight.Bold,
-              textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-              text = readerPageError
-                ?: "The source took too long or temporarily timed out. Tap below to re-fetch from primary and backup sources.",
-              style = MaterialTheme.typography.bodySmall,
-              color = Color.White.copy(alpha = 0.78f),
-              textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(18.dp))
-            Button(
-              onClick = { viewModel.retryLoadActiveChapterPages() },
-              colors = ButtonDefaults.buttonColors(
-                containerColor = CookieGold,
-                contentColor = Color.Black
-              ),
-              shape = RoundedCornerShape(14.dp),
-              modifier = Modifier.testTag("reader_retry_pages_button")
+            Column(
+              modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 520.dp),
+              horizontalAlignment = Alignment.CenterHorizontally
             ) {
-              Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-              Spacer(modifier = Modifier.width(6.dp))
-              Text("Retry Fetch Pages", fontWeight = FontWeight.Bold)
-            }
-            val directChapterUrl = currentChapter.sourceUrl
-            if (!directChapterUrl.isNullOrBlank() && directChapterUrl.startsWith("http")) {
-              Spacer(modifier = Modifier.height(10.dp))
-              OutlinedButton(
-                onClick = { viewModel.openBrowser(directChapterUrl) },
-                border = BorderStroke(1.dp, CookieGold.copy(alpha = 0.6f)),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = CookieGold),
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.testTag("reader_open_web_fallback_button")
+              Box(
+                modifier = Modifier
+                  .size(56.dp)
+                  .clip(RoundedCornerShape(16.dp))
+                  .background(statusAccent.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
               ) {
-                Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text("Open in Ad-Free Web Reader", fontWeight = FontWeight.SemiBold)
-              }
-            }
-
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-              text = if (isSwitchingServer) "Switching comic server..." else "Or switch server for this comic:",
-              style = MaterialTheme.typography.labelMedium,
-              color = Color.White.copy(alpha = 0.75f)
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            val fallbackServers = listOf(
-              OnlineSource.ASURA,
-              OnlineSource.MANGAMELON,
-              OnlineSource.WEEBCENTRAL,
-              OnlineSource.MANGAPILL,
-              OnlineSource.MANGADEX
-            ).filterNot { it.code.equals(currentManga.sourceName, ignoreCase = true) }
-            LazyRow(
-              horizontalArrangement = Arrangement.spacedBy(8.dp),
-              contentPadding = PaddingValues(horizontal = 8.dp)
-            ) {
-              items(fallbackServers) { server ->
-                GenreChip(
-                  label = "${server.badge} ${server.displayName}",
-                  isSelected = false,
-                  onClick = {
-                    if (!isSwitchingServer) {
-                      viewModel.switchMangaServer(currentManga.id, server)
-                    }
-                  },
-                  modifier = Modifier.testTag("reader_switch_server_${server.code.lowercase()}")
+                Icon(
+                  imageVector = statusIcon,
+                  contentDescription = null,
+                  tint = statusAccent,
+                  modifier = Modifier.size(28.dp)
                 )
               }
+              Spacer(modifier = Modifier.height(16.dp))
+              Text(
+                text = readerFailureKind?.headline ?: "Could Not Stream Chapter Pages",
+                style = MaterialTheme.typography.titleMedium,
+                color = textColor,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+              )
+              Spacer(modifier = Modifier.height(8.dp))
+              Text(
+                text = readerPageError
+                  ?: "The source did not return readable pages. Tap Retry Fetch or open Verify & Capture Chapter.",
+                style = MaterialTheme.typography.bodySmall,
+                color = textColor.copy(alpha = 0.78f),
+                textAlign = TextAlign.Center
+              )
+
+              val detail = readerPageDebugDetail?.takeIf { it.isNotBlank() }
+              if (detail != null) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                  modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(textColor.copy(alpha = 0.08f))
+                    .clickable {
+                      val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                      cm?.setPrimaryClip(ClipData.newPlainText("Chapter diagnostic", detail))
+                      copiedDiag = true
+                    }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("reader_copy_diagnostic_button"),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                  Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = textColor.copy(alpha = 0.65f),
+                    maxLines = 2,
+                    modifier = Modifier.weight(1f, fill = false)
+                  )
+                  Icon(
+                    imageVector = if (copiedDiag) Icons.Default.Check else Icons.Default.ContentCopy,
+                    contentDescription = "Copy diagnostic details",
+                    tint = if (copiedDiag) EmeraldGreen else textColor.copy(alpha = 0.55f),
+                    modifier = Modifier.size(14.dp)
+                  )
+                  AnimatedVisibility(visible = copiedDiag) {
+                    Text(
+                      text = "Copied",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = EmeraldGreen,
+                      fontWeight = FontWeight.SemiBold
+                    )
+                  }
+                }
+              }
+
+              Spacer(modifier = Modifier.height(20.dp))
+              Button(
+                onClick = { viewModel.retryLoadActiveChapterPages() },
+                colors = ButtonDefaults.buttonColors(
+                  containerColor = CookieGold,
+                  contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .heightIn(min = 48.dp)
+                  .testTag("reader_retry_pages_button")
+              ) {
+                Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Retry Fetch", fontWeight = FontWeight.Bold)
+              }
+
+              if (hasHttpUrl) {
+                Spacer(modifier = Modifier.height(10.dp))
+                FilledTonalButton(
+                  onClick = { viewModel.openChapterVerifyPopup() },
+                  colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = textColor.copy(alpha = 0.12f),
+                    contentColor = textColor
+                  ),
+                  shape = RoundedCornerShape(14.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("reader_verify_capture_button")
+                ) {
+                  Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text("Verify & Capture Chapter", fontWeight = FontWeight.SemiBold)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+                OutlinedButton(
+                  onClick = { viewModel.openBrowser(directChapterUrl!!) },
+                  border = BorderStroke(1.dp, textColor.copy(alpha = 0.28f)),
+                  colors = ButtonDefaults.outlinedButtonColors(contentColor = textColor),
+                  shape = RoundedCornerShape(14.dp),
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("reader_open_web_fallback_button")
+                ) {
+                  Icon(Icons.Default.Language, contentDescription = null, modifier = Modifier.size(18.dp))
+                  Spacer(modifier = Modifier.width(8.dp))
+                  Text("Open in Ad-Free Web Reader", fontWeight = FontWeight.SemiBold)
+                }
+              }
+
+              Spacer(modifier = Modifier.height(22.dp))
+              Text(
+                text = if (isSwitchingServer) "Switching comic server..." else "Or switch server for this comic:",
+                style = MaterialTheme.typography.labelMedium,
+                color = textColor.copy(alpha = 0.72f)
+              )
+              Spacer(modifier = Modifier.height(10.dp))
+              val fallbackServers = listOf(
+                OnlineSource.ASURA,
+                OnlineSource.MANGAMELON,
+                OnlineSource.WEEBCENTRAL,
+                OnlineSource.MANGAPILL,
+                OnlineSource.MANGADEX
+              ).filterNot { it.code.equals(currentManga.sourceName, ignoreCase = true) }
+              LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(horizontal = 4.dp)
+              ) {
+                items(fallbackServers) { server ->
+                  GenreChip(
+                    label = "${server.badge} ${server.displayName}",
+                    isSelected = false,
+                    onClick = {
+                      if (!isSwitchingServer) {
+                        viewModel.switchMangaServer(currentManga.id, server)
+                      }
+                    },
+                    modifier = Modifier.testTag("reader_switch_server_${server.code.lowercase()}")
+                  )
+                }
+              }
             }
+          }
+
+          IconButton(
+            onClick = onBack,
+            modifier = Modifier
+              .align(Alignment.TopStart)
+              .statusBarsPadding()
+              .padding(start = 8.dp, top = 8.dp)
+              .testTag("reader_error_back_button")
+          ) {
+            Icon(
+              imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+              contentDescription = "Back",
+              tint = textColor
+            )
           }
         }
       }
@@ -471,7 +635,7 @@ fun ReaderScreen(
 
     // Top Bar (Back, Manga & Chapter title, Voice Toggle, Translate Toggle, Settings)
     AnimatedVisibility(
-      visible = showControls,
+      visible = showControls && !isPageErrorState,
       enter = fadeIn() + slideInVertically { -it },
       exit = fadeOut() + slideOutVertically { -it },
       modifier = Modifier.align(Alignment.TopCenter)
@@ -529,7 +693,7 @@ fun ReaderScreen(
 
     // Bottom Bar (Page slider, Chapter nav, Turn buttons, Transition pill)
     AnimatedVisibility(
-      visible = showControls,
+      visible = showControls && !isPageErrorState,
       enter = fadeIn() + slideInVertically { it },
       exit = fadeOut() + slideOutVertically { it },
       modifier = Modifier.align(Alignment.BottomCenter)
@@ -593,6 +757,16 @@ fun ReaderScreen(
         Text(readerStatusMessage!!, fontSize = 12.sp)
       }
     }
+  }
+
+  // Interactive chapter verification & capture popup
+  activeChapterVerifyRequest?.let { verifyReq ->
+    ChapterVerifyDialog(
+      request = verifyReq,
+      onCaptured = { req, pages, finalUrl -> viewModel.onChapterVerifyCaptured(req, pages, finalUrl) },
+      onRetry = { viewModel.onChapterVerifyRetry() },
+      onDismiss = { viewModel.dismissChapterVerifyPopup() }
+    )
   }
 
   // Reader Settings & Translation Sheet

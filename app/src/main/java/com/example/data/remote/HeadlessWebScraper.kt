@@ -169,6 +169,47 @@ class HeadlessWebScraper(private val appContext: Context) {
     }
   }
 
+  /**
+   * Diagnostic-preserving chapter-page extraction. Polls with [extractorJs], stops early once pages
+   * or a locked banner appear, reserves time before [timeoutMs] for a guaranteed final extraction +
+   * optional HTML snapshot fallback, and retains the last diagnostic snapshot via [AtomicReference]
+   * even if the outer timeout fires.
+   */
+  suspend fun extractChapterPagesDetailed(
+    url: String,
+    extractorJs: String,
+    timeoutMs: Long = 20_000L,
+    forceRetry: Boolean = false,
+    captureHtmlFallback: Boolean = true
+  ): WebExtractionResult = mutex.withLock {
+    val now = System.currentTimeMillis()
+    if (forceRetry) {
+      clearCooldowns()
+    } else if (now < cooldownUntilMs) {
+      return@withLock WebExtractionResult(
+        finalUrl = url,
+        errorReason = "Browser engine cooling down after renderer crash"
+      )
+    }
+
+    val lastResult = AtomicReference(
+      WebExtractionResult(
+        finalUrl = url,
+        timedOut = true,
+        errorReason = "Timed out loading chapter after ${timeoutMs / 1000}s"
+      )
+    )
+    val completed = withTimeoutOrNull(timeoutMs) {
+      withContext(Dispatchers.Main) {
+        runChapterPagesExtraction(url, extractorJs, timeoutMs, captureHtmlFallback, lastResult)
+      }
+    }
+    completed ?: lastResult.get().copy(
+      timedOut = true,
+      errorReason = lastResult.get().errorReason ?: "Timed out loading chapter after ${timeoutMs / 1000}s"
+    )
+  }
+
   /** Legacy helper used by MangaDex chapter feed & at-home calls. */
   suspend fun fetchApiTextViaWebView(
     originUrl: String,
@@ -740,6 +781,173 @@ class HeadlessWebScraper(private val appContext: Context) {
       ).also { lastResult.set(it) }
     } catch (t: Throwable) {
       WebExtractionResult(finalUrl = apiUrl, errorReason = t.message).also { lastResult.set(it) }
+    } finally {
+      resetWebViewQuietly(wv, rendererGone)
+    }
+  }
+
+  private suspend fun runChapterPagesExtraction(
+    url: String,
+    extractorJs: String,
+    timeoutMs: Long,
+    captureHtmlFallback: Boolean,
+    lastResult: AtomicReference<WebExtractionResult>
+  ): WebExtractionResult {
+    var wv: WebView? = null
+    var rendererGone = false
+    val startedAt = System.currentTimeMillis()
+    // Reserve ~3.5s before outer timeout for final extraction, diagnostics, and HTML snapshot
+    val pollDeadline = startedAt + (timeoutMs - 3_500L).coerceAtLeast(4_000L)
+    return try {
+      wv = getOrCreateWebView()
+      setRendererImportant(wv, important = true)
+      wv.onResume()
+
+      val load = loadPage(wv, url) { rendererGone = true }
+      if (load.rendererGone || rendererGone) {
+        return WebExtractionResult(
+          finalUrl = load.finalUrl,
+          httpStatus = load.httpStatus,
+          rendererCrashed = true,
+          errorReason = "Renderer process crashed"
+        ).also { lastResult.set(it) }
+      }
+      if (!load.finished) {
+        return WebExtractionResult(
+          finalUrl = load.finalUrl,
+          httpStatus = load.httpStatus,
+          errorReason = load.errorReason ?: "Failed to load chapter page"
+        ).also { lastResult.set(it) }
+      }
+      consecutiveRendererCrashes = 0
+      installPollingClient(wv) { rendererGone = true }
+
+      var sawChallenge = false
+      var cfTicks = 0
+      var nonCfTicks = 0
+      var bestPayload: String? = null
+      var bestCount = 0
+      var bestImgCount = 0
+      var sawLocked = false
+      var attempt = 0
+
+      fun inspectPayload(raw: String?): Int {
+        if (raw.isNullOrBlank()) return 0
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return 0
+        val pagesArr = obj.optJSONArray("pages")
+        val count = pagesArr?.length() ?: 0
+        val imgs = obj.optInt("imgCount", 0)
+        if (imgs > bestImgCount) bestImgCount = imgs
+        if (obj.optBoolean("locked", false)) sawLocked = true
+        if (count > bestCount || (bestPayload == null && obj.has("pages"))) {
+          bestCount = count
+          bestPayload = raw
+        }
+        return count
+      }
+
+      while (System.currentTimeMillis() < pollDeadline && !rendererGone) {
+        val isCf = evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS) == "true"
+        if (isCf) {
+          sawChallenge = true
+          cfTicks++
+          lastResult.set(
+            WebExtractionResult(
+              finalUrl = safeUrl(wv, load.finalUrl),
+              pageTitle = safeTitle(wv),
+              httpStatus = load.httpStatus,
+              challengeDetected = true,
+              errorReason = "Cloudflare or security verification required"
+            )
+          )
+          if (cfTicks >= 14) break
+          delay(450L)
+          attempt++
+          continue
+        }
+        sawChallenge = false
+        nonCfTicks++
+
+        val extracted = evaluateJsString(wv, extractorJs)
+        inspectPayload(extracted)
+        lastResult.set(
+          WebExtractionResult(
+            payload = bestPayload,
+            httpStatus = load.httpStatus,
+            finalUrl = safeUrl(wv, load.finalUrl),
+            pageTitle = safeTitle(wv),
+            imageCount = bestImgCount,
+            errorReason = if (bestCount > 0) null else "Waiting for chapter images ($bestImgCount imgs seen)"
+          )
+        )
+
+        if (bestCount >= 2 || (bestCount == 1 && nonCfTicks >= 5) || (sawLocked && nonCfTicks >= 2)) {
+          break
+        }
+        if (attempt == 2 || attempt == 6 || attempt == 11) {
+          evaluateJsString(wv, "(function(){ window.scrollTo(0, ${(attempt + 1) * 450}); return 'ok'; })();")
+        }
+        delay(400L)
+        attempt++
+      }
+
+      if (rendererGone) {
+        return WebExtractionResult(
+          finalUrl = load.finalUrl,
+          httpStatus = load.httpStatus,
+          rendererCrashed = true,
+          errorReason = "Renderer process crashed during chapter extraction"
+        ).also { lastResult.set(it) }
+      }
+
+      // Guaranteed final extraction pass after light scroll if nothing captured yet
+      if (bestCount == 0) {
+        for (y in listOf(400, 1200, 2200)) {
+          if (rendererGone) break
+          evaluateJsString(wv, "(function(){ window.scrollTo(0, $y); return 'ok'; })();", timeoutMs = 1_000L)
+          delay(100L)
+        }
+        if (!rendererGone) {
+          inspectPayload(evaluateJsString(wv, extractorJs, timeoutMs = 2_500L))
+        }
+      }
+
+      KuroHttpClient.flushCookies()
+      val diag = captureDiagnostics(wv, load.finalUrl)
+      val stillCf = sawChallenge ||
+        evaluateJsString(wv, SourceExtractionScripts.CLOUDFLARE_CHALLENGE_CHECK_JS, timeoutMs = 1_500L) == "true"
+      val htmlSnapshot = if (bestCount == 0 && !stillCf && captureHtmlFallback && !rendererGone) {
+        evaluateJsString(wv, SourceExtractionScripts.PAGE_HTML_SNAPSHOT_JS, timeoutMs = 2_500L)
+          ?.takeIf { it.isNotBlank() }
+      } else {
+        null
+      }
+      val resolvedImgs = maxOf(bestImgCount, diag.optInt("imgs", 0))
+
+      WebExtractionResult(
+        payload = bestPayload,
+        httpStatus = load.httpStatus,
+        finalUrl = diag.optString("url").ifBlank { safeUrl(wv, load.finalUrl) },
+        pageTitle = diag.optString("title").ifBlank { safeTitle(wv) },
+        challengeDetected = stillCf && bestCount == 0,
+        linkCount = diag.optInt("links", 0),
+        imageCount = resolvedImgs,
+        textLength = diag.optInt("textLen", 0),
+        sampleLinks = diag.optString("sample", ""),
+        htmlSnapshot = htmlSnapshot,
+        errorReason = when {
+          bestCount > 0 -> null
+          stillCf -> "Cloudflare or security verification required"
+          sawLocked -> "Chapter appears locked or early access"
+          load.httpStatus != null && load.httpStatus >= 400 -> "HTTP ${load.httpStatus}"
+          else -> "0 chapter pages matched ($resolvedImgs imgs on page)"
+        }
+      ).also { lastResult.set(it) }
+    } catch (t: Throwable) {
+      WebExtractionResult(
+        finalUrl = url,
+        errorReason = t.message ?: t.javaClass.simpleName
+      ).also { lastResult.set(it) }
     } finally {
       resetWebViewQuietly(wv, rendererGone)
     }

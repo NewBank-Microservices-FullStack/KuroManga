@@ -83,8 +83,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.browser.AdBlockerEngine
+import com.example.data.remote.AsuraChapterParser
 import com.example.data.remote.HeadlessWebScraper
 import com.example.data.remote.KuroHttpClient
+import com.example.data.remote.SourceExtractionScripts
 import com.example.ui.MangaViewModel
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceDark
@@ -106,9 +108,9 @@ private data class FreeComicSiteShortcut(
 
 private val freeComicSites = listOf(
   FreeComicSiteShortcut(
-    name = "AsuraComic",
+    name = "Asura Scans",
     subtitle = "Popular Manhwa & Action Scans",
-    url = "https://asuracomic.net/",
+    url = "https://asurascans.com/",
     badge = "ASURA",
     accentColor = NeonViolet
   ),
@@ -594,7 +596,13 @@ fun WebBrowserScreen(
 
           Button(
             onClick = {
-              webViewRef?.evaluateJavascript(AdBlockerEngine.EXTRACT_CHAPTER_IMAGES_JS) { rawJson ->
+              val isAsura = AsuraChapterParser.isAsuraUrl(activeUrl)
+              val script = if (isAsura) {
+                SourceExtractionScripts.ASURA_CHAPTER_PAGES_EXTRACT_JS
+              } else {
+                AdBlockerEngine.EXTRACT_CHAPTER_IMAGES_JS
+              }
+              webViewRef?.evaluateJavascript(script) { rawJson ->
                 try {
                   val unquoted = if (rawJson.startsWith("\"") && rawJson.endsWith("\"")) {
                     org.json.JSONTokener(rawJson).nextValue().toString()
@@ -610,7 +618,12 @@ fun WebBrowserScreen(
                       if (u.isNotBlank()) pages.add(u)
                     }
                   }
-                  viewModel.openExtractedWebChapter(title, url, pages)
+                  val finalPages = if (isAsura || AsuraChapterParser.isAsuraUrl(url)) {
+                    AsuraChapterParser.filterExtractedPages(pages)
+                  } else {
+                    pages
+                  }
+                  viewModel.openExtractedWebChapter(title, url, finalPages)
                 } catch (_: Exception) {
                   viewModel.openExtractedWebChapter(currentPageTitle, activeUrl ?: "", emptyList())
                 }
@@ -654,7 +667,7 @@ fun WebBrowserScreen(
             fontWeight = FontWeight.SemiBold
           )
           Text(
-            text = "• Navigate freely to AsuraComic, MangaMelon, MangaDex, or any comic site.\n• When you open a chapter, tap 'Read Clean' in the bottom bar to extract all chapter panels directly into KuroManga's distraction-free Reader with translation & smooth 3D page turns!",
+            text = "• Navigate freely to Asura Scans, MangaMelon, MangaDex, or any comic site.\n• When you open a chapter, tap 'Read Clean' in the bottom bar to extract all chapter panels directly into KuroManga's distraction-free Reader with translation & smooth 3D page turns!",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -732,7 +745,7 @@ private fun BrowserSpeedDialHome(
         modifier = Modifier.padding(bottom = 6.dp)
       )
       val searches = listOf(
-        "Solo Leveling Ragnarok AsuraComic",
+        "Solo Leveling Ragnarok Asura Scans",
         "Nano Machine MangaMelon",
         "Omniscient Reader's Viewpoint",
         "Martial Peak Donghua Manhua"

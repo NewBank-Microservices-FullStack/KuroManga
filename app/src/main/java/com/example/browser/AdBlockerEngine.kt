@@ -97,9 +97,12 @@ object AdBlockerEngine {
     if (lower.contains("challenges.cloudflare.com") ||
       lower.contains("api.mangadex.org") ||
       lower.contains("mangadex.network") ||
-      lower.contains("gg.asuracomic.net/api") ||
+      lower.contains("cdn.asurascans.com") ||
+      lower.contains("api.asurascans.com") ||
+      lower.contains("asurascans.com/api/") ||
+      lower.contains("asurascans.com/asura-images/") ||
+      lower.contains("asurascans.com/_astro/") ||
       lower.contains("uploads.mangadex.org") ||
-      lower.contains("gg.asuracomic.net/storage/media") ||
       lower.contains("readdetectiveconan.com") ||
       lower.contains("mangapill.com") ||
       lower.contains("lowee.us") ||

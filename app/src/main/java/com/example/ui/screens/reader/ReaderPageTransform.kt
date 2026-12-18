@@ -421,7 +421,11 @@ fun LiveWebComicPageItem(
 
     if (imageUrl.startsWith("http")) {
       val referer = when (manga.sourceName.uppercase()) {
-        "ASURA" -> "https://asuracomic.net/"
+        "ASURA" -> when {
+          imageUrl.contains("mangadex", ignoreCase = true) -> "https://mangadex.org/"
+          imageUrl.contains("asuracomic", ignoreCase = true) -> "https://asuracomic.net/"
+          else -> "https://asurascans.com/"
+        }
         "MANGAMELON" -> "https://mangamelon.com/"
         "WEEBCENTRAL" -> "https://weebcentral.com/"
         "MANGAPILL" -> "https://mangapill.com/"

@@ -98,6 +98,12 @@ interface MangaDao {
   @Query("UPDATE chapters SET pageUrlsJson = :pageUrlsJson, pageCount = :pageCount WHERE id = :chapterId")
   suspend fun updateChapterPageUrls(chapterId: String, pageUrlsJson: String, pageCount: Int)
 
+  @Query("UPDATE chapters SET pageUrlsJson = NULL WHERE isDownloaded = 0 AND (sourceUrl LIKE '%asuracomic%' OR sourceUrl LIKE '%asurascans%' OR id LIKE 'asura-%')")
+  suspend fun clearCachedPageUrlsForAsura()
+
+  @Query("SELECT * FROM mangas WHERE sourceName = 'ASURA' OR sourceUrl LIKE '%asuracomic%' OR sourceUrl LIKE '%/series/comics/%'")
+  suspend fun getLegacyAsuraMangasSync(): List<MangaEntity>
+
   @Query("UPDATE chapters SET isRead = :isRead, readProgressPage = :page WHERE id = :chapterId")
   suspend fun updateChapterReadProgress(chapterId: String, isRead: Boolean, page: Int)
 
@@ -146,4 +152,44 @@ interface MangaDao {
 
   @Query("DELETE FROM reading_history")
   suspend fun clearHistory()
+
+  // Backup & Restore helpers
+  @Query(
+    """
+    SELECT * FROM mangas
+    WHERE sourceName NOT IN ('LOCAL', 'COMICK')
+      AND (
+        isFavorite = 1
+        OR readingStatus != 'NONE'
+        OR lastReadTimestamp > 0
+        OR id IN (SELECT mangaId FROM reading_history)
+        OR id IN (SELECT mangaId FROM chapters WHERE isRead = 1 OR readProgressPage > 1)
+      )
+    ORDER BY lastReadTimestamp DESC
+    """
+  )
+  suspend fun getBackupMangasSync(): List<MangaEntity>
+
+  @Query(
+    """
+    SELECT * FROM chapters
+    WHERE isRead = 1
+      OR readProgressPage > 1
+      OR id IN (SELECT chapterId FROM reading_history)
+      OR id IN (SELECT lastReadChapterId FROM mangas WHERE lastReadChapterId IS NOT NULL)
+    """
+  )
+  suspend fun getBackupChaptersSync(): List<ChapterEntity>
+
+  @Query("SELECT * FROM reading_history ORDER BY readTimestamp DESC LIMIT 500")
+  suspend fun getAllHistorySync(): List<HistoryEntity>
+
+  @Query("UPDATE mangas SET isFavorite = 0, readingStatus = 'NONE'")
+  suspend fun resetAllLibraryFlags()
+
+  @Query("UPDATE mangas SET lastReadChapterId = NULL, lastReadChapterNum = NULL, lastReadPage = 1, lastReadTimestamp = 0")
+  suspend fun resetAllMangaProgress()
+
+  @Query("UPDATE chapters SET isRead = 0, readProgressPage = 0")
+  suspend fun resetAllChapterReadProgress()
 }

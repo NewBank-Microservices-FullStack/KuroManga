@@ -47,6 +47,7 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SettingsBackupRestore
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.SystemUpdate
@@ -79,10 +80,12 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.model.OnlineSource
 import com.example.data.model.ReaderMode
 import com.example.data.remote.AppUpdateState
@@ -218,6 +221,8 @@ fun KuroSideDrawerSheet(
   onToggleOfflineMode: () -> Unit,
   onToggleAmoledMode: () -> Unit,
   onSelectReaderMode: (ReaderMode) -> Unit,
+  lastBackupTimestamp: Long = 0L,
+  onOpenBackupRestore: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   var filtersExpanded by remember { mutableStateOf(false) }
@@ -232,6 +237,12 @@ fun KuroSideDrawerSheet(
     if (lastSyncTimestamp > 0L) {
       SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(lastSyncTimestamp))
     } else "Never"
+  }
+
+  val formattedBackup = remember(lastBackupTimestamp) {
+    if (lastBackupTimestamp > 0L) {
+      SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(lastBackupTimestamp))
+    } else "Export / Import"
   }
 
   val updateHint = when (appUpdateState) {
@@ -456,6 +467,13 @@ fun KuroSideDrawerSheet(
           isLoading = syncStatus == SyncStatus.SYNCING,
           onClick = onSyncProgress,
           tag = "drawer_action_sync"
+        )
+        DrawerActionRow(
+          label = stringResource(R.string.backup_restore_title),
+          trailingText = formattedBackup,
+          icon = Icons.Outlined.SettingsBackupRestore,
+          onClick = onOpenBackupRestore,
+          tag = "drawer_action_backup"
         )
         DrawerActionRow(
           label = "Source status",

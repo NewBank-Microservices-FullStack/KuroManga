@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -62,7 +63,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.model.MangaRecommendation
 import com.example.data.model.ReadingStats
 import com.example.ui.MangaViewModel
+import com.example.ui.components.CoverFitMode
 import com.example.ui.components.KuroScreenHeader
+import com.example.ui.components.MANGA_POSTER_ASPECT_RATIO
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.TextMutedDark
 import java.util.Locale
@@ -345,7 +348,8 @@ private fun TopMatchBlock(
     Row(verticalAlignment = Alignment.CenterVertically) {
       Box(
         modifier = Modifier
-          .size(width = 64.dp, height = 90.dp)
+          .width(68.dp)
+          .aspectRatio(MANGA_POSTER_ASPECT_RATIO)
           .clip(RoundedCornerShape(9.dp))
           .background(MaterialTheme.colorScheme.surfaceContainerLow)
       ) {
@@ -353,7 +357,7 @@ private fun TopMatchBlock(
           coverUrl = recommendation.coverUrl,
           coverDrawableName = recommendation.coverDrawableName,
           contentDescription = recommendation.title,
-          contentScale = ContentScale.Crop,
+          fitMode = CoverFitMode.ADAPTIVE,
           modifier = Modifier.fillMaxSize()
         )
       }
@@ -454,7 +458,8 @@ private fun RecommendationRow(
   ) {
     Box(
       modifier = Modifier
-        .size(width = 46.dp, height = 64.dp)
+        .width(48.dp)
+        .aspectRatio(MANGA_POSTER_ASPECT_RATIO)
         .clip(RoundedCornerShape(8.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
@@ -462,7 +467,8 @@ private fun RecommendationRow(
         coverUrl = recommendation.coverUrl,
         coverDrawableName = recommendation.coverDrawableName,
         contentDescription = recommendation.title,
-        contentScale = ContentScale.Crop,
+        fitMode = CoverFitMode.ADAPTIVE,
+        maxCropMismatch = 1.32f,
         modifier = Modifier.fillMaxSize()
       )
     }

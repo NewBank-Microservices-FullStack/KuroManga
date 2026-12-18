@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -78,9 +79,11 @@ import com.example.data.model.OnlineSource
 import com.example.data.remote.SourceDiagnosticsFormatter
 import com.example.data.remote.SourceFetchState
 import com.example.ui.MangaViewModel
+import com.example.ui.components.CoverFitMode
 import com.example.ui.components.GenreChip
 import com.example.ui.components.KuroFilterCatalog
 import com.example.ui.components.LeaderboardSection
+import com.example.ui.components.MANGA_POSTER_ASPECT_RATIO
 import com.example.ui.components.MangaCard
 import com.example.ui.components.MangaCoverImage
 import com.example.ui.theme.CoralRose
@@ -137,7 +140,8 @@ fun BrowseScreen(
     val columns = when {
       maxWidth >= 840.dp -> 5
       maxWidth >= 600.dp -> 4
-      else -> 3
+      maxWidth >= 320.dp -> 3
+      else -> 2
     }
 
     LazyColumn(
@@ -646,7 +650,8 @@ private fun ContinueReadingStrip(
   ) {
     Box(
       modifier = Modifier
-        .size(width = 42.dp, height = 58.dp)
+        .width(44.dp)
+        .aspectRatio(MANGA_POSTER_ASPECT_RATIO)
         .clip(RoundedCornerShape(7.dp))
         .background(MaterialTheme.colorScheme.surfaceContainerHigh)
     ) {
@@ -654,7 +659,8 @@ private fun ContinueReadingStrip(
         coverUrl = manga.coverUrl,
         coverDrawableName = manga.coverDrawableName,
         contentDescription = manga.title,
-        contentScale = ContentScale.Crop,
+        fitMode = CoverFitMode.ADAPTIVE,
+        maxCropMismatch = 1.32f,
         modifier = Modifier.fillMaxSize()
       )
     }

@@ -1,9 +1,23 @@
 package com.example.ui
 
 import android.app.Application
+import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.example.BuildConfig
+import com.example.data.backup.BackupFeedback
+import com.example.data.backup.BackupOptions
+import com.example.data.backup.BackupParseResult
+import com.example.data.backup.BackupPayload
+import com.example.data.backup.BackupPreferences
+import com.example.data.backup.BackupUiState
+import com.example.data.backup.LibraryBackupCodec
+import com.example.data.backup.LibraryBackupStore
+import com.example.data.backup.PendingBackupImport
+import com.example.data.backup.RestoreMode
+import com.example.data.backup.RestoreResult
 import com.example.data.local.ChapterEntity
 import com.example.data.local.CookieMangaDatabase
 import com.example.data.local.HistoryEntity
@@ -20,6 +34,10 @@ import com.example.data.model.ReadingStats
 import com.example.data.model.TargetLanguage
 import com.example.data.remote.AppUpdateChecker
 import com.example.data.remote.AppUpdateState
+import com.example.data.remote.AsuraChapterParser
+import com.example.data.remote.ChapterFetchFailure
+import com.example.data.remote.ChapterPagesResult
+import com.example.data.remote.ChapterVerifyRequest
 import com.example.data.remote.HeadlessWebScraper
 import com.example.data.remote.KuroHttpClient
 import com.example.data.remote.OnlineMangaService
@@ -78,9 +96,23 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     mangaDao = database.mangaDao(),
     scope = viewModelScope,
     filesDir = application.filesDir,
-    appContext = application.applicationContext
+    appContext = application.applicationContext,
+    runInTransaction = { block -> database.withTransaction { block() } }
   )
+  private val backupStore = LibraryBackupStore(application.applicationContext)
+  private val _backupUiState = MutableStateFlow(BackupUiState())
+  val backupUiState: StateFlow<BackupUiState> = _backupUiState.asStateFlow()
   private val recommendationEngine = RecommendationEngine()
+
+  init {
+    viewModelScope.launch(Dispatchers.IO) {
+      val lastTs = backupStore.getLastBackupTimestamp()
+      val snapTs = backupStore.getSafetySnapshotTimestamp()
+      _backupUiState.update {
+        it.copy(lastBackupTimestamp = lastTs, safetySnapshotTimestamp = snapTs)
+      }
+    }
+  }
 
   // Navigation stack & current screen
   private val _currentScreen = MutableStateFlow(AppScreen.BROWSE)
@@ -144,6 +176,18 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _readerPageError = MutableStateFlow<String?>(null)
   val readerPageError: StateFlow<String?> = _readerPageError.asStateFlow()
+
+  private val _readerPageDebugDetail = MutableStateFlow<String?>(null)
+  val readerPageDebugDetail: StateFlow<String?> = _readerPageDebugDetail.asStateFlow()
+
+  private val _readerFailureKind = MutableStateFlow<ChapterFetchFailure?>(null)
+  val readerFailureKind: StateFlow<ChapterFetchFailure?> = _readerFailureKind.asStateFlow()
+
+  private val _readerResolvedChapterUrl = MutableStateFlow<String?>(null)
+  val readerResolvedChapterUrl: StateFlow<String?> = _readerResolvedChapterUrl.asStateFlow()
+
+  private val _activeChapterVerifyRequest = MutableStateFlow<ChapterVerifyRequest?>(null)
+  val activeChapterVerifyRequest: StateFlow<ChapterVerifyRequest?> = _activeChapterVerifyRequest.asStateFlow()
 
   private val _readerStatusMessage = MutableStateFlow<String?>(null)
   val readerStatusMessage: StateFlow<String?> = _readerStatusMessage.asStateFlow()
@@ -426,7 +470,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         .collectLatest { (chapter, _) ->
           if (chapter == null) {
             _activeChapterPages.value = emptyList()
-            _readerPageError.value = null
+            clearReaderErrorState()
+            _readerResolvedChapterUrl.value = null
             _isLoadingPages.value = false
             return@collectLatest
           }
@@ -435,19 +480,18 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
             chapter.isDownloaded
           if (hasExternalOrLocalPages) {
             val ownerManga = selectedManga.value ?: repository.getMangaByIdSync(chapter.mangaId)
+            val expectedSource = ownerManga?.sourceName?.let { OnlineSource.fromCode(it) }
+            val sourceLabel = expectedSource?.takeIf { it != OnlineSource.ALL }?.displayName
+              ?: ownerManga?.sourceName ?: "web"
             _isLoadingPages.value = true
-            _readerPageError.value = null
-            val urls = repository.loadChapterPageUrls(
+            clearReaderErrorState()
+            val result = repository.loadChapterPagesDetailed(
               chapter = chapter,
               manga = ownerManga,
               forceRefresh = false
             )
-            _activeChapterPages.value = urls
+            applyChapterPagesResult(result, sourceLabel, expectedSource)
             _isLoadingPages.value = false
-            if (urls.isEmpty()) {
-              _readerPageError.value =
-                "The source (${ownerManga?.sourceName ?: "web"}) timed out or is temporarily unreachable. Tap Retry to re-fetch or try mirror sources."
-            }
 
             // Prefetch next chapter pages silently so "Next Page / Next Chapter" is instant
             val chapters = chaptersForSelected.value
@@ -457,7 +501,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
             }
           } else {
             _activeChapterPages.value = emptyList()
-            _readerPageError.value = null
+            clearReaderErrorState()
+            _readerResolvedChapterUrl.value = null
             _isLoadingPages.value = false
           }
         }
@@ -947,7 +992,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
       _selectedChapterId.value = chapterId
       _readerCurrentPage.value = 1
       _activeChapterPages.value = pageUrls
-      _readerPageError.value = null
+      clearReaderErrorState()
+      _readerResolvedChapterUrl.value = pageUrl
       _readerOpenToken.update { it + 1 }
       navigateTo(AppScreen.READER)
     }
@@ -980,11 +1026,122 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     }
   }
 
+  private fun clearReaderErrorState() {
+    _readerPageError.value = null
+    _readerPageDebugDetail.value = null
+    _readerFailureKind.value = null
+    _activeChapterVerifyRequest.value = null
+  }
+
+  private fun applyChapterPagesResult(
+    result: ChapterPagesResult,
+    fallbackSourceLabel: String,
+    expectedSource: OnlineSource?
+  ) {
+    _activeChapterPages.value = result.pages
+    if (!result.resolvedUrl.isNullOrBlank()) {
+      _readerResolvedChapterUrl.value = result.resolvedUrl
+    }
+    if (result.isSuccess) {
+      clearReaderErrorState()
+      val rescued = result.resolvedSource
+      if (rescued != null && rescued != OnlineSource.ALL && expectedSource != null && rescued != expectedSource) {
+        _readerStatusMessage.value = "Loaded from ${rescued.displayName}"
+      }
+    } else {
+      _readerFailureKind.value = result.failureKind
+      _readerPageError.value = result.userMessage
+        ?: "Could not load pages from $fallbackSourceLabel. Tap Retry Fetch or open Verify & Capture Chapter."
+      _readerPageDebugDetail.value = result.debugDetail
+    }
+  }
+
+  fun openChapterVerifyPopup() {
+    val chapter = currentReaderChapter.value ?: return
+    val manga = selectedManga.value
+    val rawUrl = _readerResolvedChapterUrl.value?.takeIf { it.isNotBlank() } ?: chapter.sourceUrl ?: return
+    val isAsura = manga?.sourceName.equals("ASURA", ignoreCase = true) || AsuraChapterParser.isAsuraUrl(rawUrl)
+    val targetUrl = if (isAsura) {
+      AsuraChapterParser.normalizeAsuraChapterUrl(rawUrl, manga?.sourceUrl.orEmpty()).ifBlank { rawUrl }
+    } else {
+      rawUrl
+    }
+    if (!targetUrl.startsWith("http://", ignoreCase = true) && !targetUrl.startsWith("https://", ignoreCase = true)) {
+      _readerStatusMessage.value = "This chapter cannot be opened in the browser capture popup."
+      return
+    }
+    val source = when {
+      isAsura -> OnlineSource.ASURA
+      manga != null -> OnlineSource.fromCode(manga.sourceName)
+      else -> OnlineSource.ALL
+    }
+    val reason = _readerFailureKind.value?.headline ?: "Verify or capture chapter pages"
+    viewModelScope.launch {
+      val covers = withContext(Dispatchers.IO) {
+        if (isAsura) {
+          runCatching { repository.allManga.first().mapNotNull { it.coverUrl } }.getOrDefault(emptyList())
+        } else {
+          listOfNotNull(manga?.coverUrl)
+        }
+      }
+      _activeChapterVerifyRequest.value = ChapterVerifyRequest(
+        chapterId = chapter.id,
+        mangaId = chapter.mangaId,
+        chapterTitle = chapter.title,
+        chapterNumber = chapter.chapterNumber,
+        source = source,
+        url = targetUrl,
+        seriesUrl = manga?.sourceUrl.orEmpty(),
+        knownCoverUrls = covers,
+        reason = reason
+      )
+    }
+  }
+
+  fun dismissChapterVerifyPopup() {
+    _activeChapterVerifyRequest.value = null
+  }
+
+  fun onChapterVerifyCaptured(request: ChapterVerifyRequest, rawPages: List<String>, finalUrl: String?) {
+    _activeChapterVerifyRequest.value = null
+    KuroHttpClient.flushCookies()
+    HeadlessWebScraper.clearAllCooldowns()
+    val isAsura = request.source == OnlineSource.ASURA || AsuraChapterParser.isAsuraUrl(finalUrl ?: request.url)
+    val filtered = if (isAsura) {
+      AsuraChapterParser.filterExtractedPages(rawPages, request.knownCoverUrls)
+    } else {
+      rawPages.distinct()
+    }
+    if (filtered.isEmpty()) {
+      _readerStatusMessage.value = "No comic panel pages were captured. Try scrolling the chapter and capturing again."
+      return
+    }
+    val resolvedUrl = finalUrl?.takeIf { it.startsWith("http", ignoreCase = true) }
+    viewModelScope.launch {
+      repository.saveCapturedChapterPages(request.chapterId, filtered, resolvedUrl)
+      if (_selectedChapterId.value == request.chapterId || currentReaderChapter.value?.id == request.chapterId) {
+        _activeChapterPages.value = filtered
+        if (resolvedUrl != null) _readerResolvedChapterUrl.value = resolvedUrl
+        clearReaderErrorState()
+        _isLoadingPages.value = false
+        _readerStatusMessage.value = "Captured ${filtered.size} pages"
+      }
+    }
+  }
+
+  fun onChapterVerifyRetry() {
+    KuroHttpClient.flushCookies()
+    HeadlessWebScraper.clearAllCooldowns()
+    _activeChapterVerifyRequest.value = null
+    retryLoadActiveChapterPages()
+  }
+
   fun retryLoadActiveChapterPages() {
     val mangaId = _selectedMangaId.value
     viewModelScope.launch {
       _isLoadingPages.value = true
-      _readerPageError.value = null
+      clearReaderErrorState()
+      HeadlessWebScraper.clearAllCooldowns()
 
       val ownerManga = selectedManga.value
       var chapter = currentReaderChapter.value
@@ -998,21 +1155,21 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
       if (chapter == null) {
         _isLoadingPages.value = false
+        _readerFailureKind.value = ChapterFetchFailure.NOT_FOUND_OR_REDIRECT
         _readerPageError.value = "Could not load the chapter metadata from the source yet. Please go back and refresh chapters."
         return@launch
       }
 
-      val urls = repository.loadChapterPageUrls(
+      val expectedSource = ownerManga?.sourceName?.let { OnlineSource.fromCode(it) }
+      val sourceLabel = expectedSource?.takeIf { it != OnlineSource.ALL }?.displayName
+        ?: ownerManga?.sourceName ?: "web"
+      val result = repository.loadChapterPagesDetailed(
         chapter = chapter,
         manga = ownerManga,
         forceRefresh = true
       )
-      _activeChapterPages.value = urls
+      applyChapterPagesResult(result, sourceLabel, expectedSource)
       _isLoadingPages.value = false
-      if (urls.isEmpty()) {
-        _readerPageError.value =
-          "Source and backup mirrors timed out or require browser verification. Open in the Ad-Free Web Reader below to load directly."
-      }
     }
   }
 
@@ -1026,7 +1183,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     _isLoadingChapters.value = true
     _isLoadingPages.value = true
     _activeChapterPages.value = emptyList()
-    _readerPageError.value = null
+    clearReaderErrorState()
+    _readerResolvedChapterUrl.value = null
     _readerStatusMessage.value = null
     _readerSeekRequest.value = null
     _selectedMangaId.value = mangaId
@@ -1178,18 +1336,15 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
           _readerOpenToken.update { it + 1 }
           val updatedManga = repository.getMangaById(mangaId).first()
           _isLoadingPages.value = true
-          _readerPageError.value = null
-          val urls = repository.loadChapterPageUrls(
+          clearReaderErrorState()
+          val result = repository.loadChapterPagesDetailed(
             chapter = matching,
             manga = updatedManga,
             forceRefresh = true
           )
-          _activeChapterPages.value = urls
+          applyChapterPagesResult(result, targetSource.displayName, targetSource)
           _isLoadingPages.value = false
-          if (urls.isEmpty()) {
-            _readerPageError.value =
-              "Switched to ${targetSource.displayName}, but chapter pages could not load. Try another server or Web Reader."
-          } else {
+          if (result.isSuccess && result.resolvedSource == targetSource) {
             _readerStatusMessage.value = "Loaded from ${targetSource.displayName}"
           }
         }
@@ -1346,7 +1501,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
       _isRestoringReaderPage.value = true
       _isLoadingPages.value = true
       _activeChapterPages.value = emptyList()
-      _readerPageError.value = null
+      clearReaderErrorState()
+      _readerResolvedChapterUrl.value = null
       _readerSeekRequest.value = null
       _selectedChapterId.value = next.id
       _readerCurrentPage.value = 1
@@ -1367,7 +1523,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
         _isRestoringReaderPage.value = true
         _isLoadingPages.value = true
         _activeChapterPages.value = emptyList()
-        _readerPageError.value = null
+        clearReaderErrorState()
+        _readerResolvedChapterUrl.value = null
         _readerSeekRequest.value = null
         _selectedChapterId.value = refreshed[updatedIdx + 1].id
         _readerCurrentPage.value = 1
@@ -1388,7 +1545,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
       _isRestoringReaderPage.value = true
       _isLoadingPages.value = true
       _activeChapterPages.value = emptyList()
-      _readerPageError.value = null
+      clearReaderErrorState()
+      _readerResolvedChapterUrl.value = null
       _readerSeekRequest.value = null
       _selectedChapterId.value = prev.id
       _readerCurrentPage.value = 1
@@ -1455,6 +1613,372 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun dismissUpdateDialog(tagName: String) {
     _dismissedUpdateTag.value = tagName
+  }
+
+  // Local Backup & Restore (SAF Export / Import)
+  fun openBackupSheet() {
+    _backupUiState.update {
+      it.copy(isSheetOpen = true, feedback = null, pendingImport = null)
+    }
+    viewModelScope.launch(Dispatchers.IO) {
+      val counts = runCatching { repository.getBackupSummaryCounts() }.getOrDefault(
+        _backupUiState.value.currentCounts
+      )
+      val lastTs = backupStore.getLastBackupTimestamp()
+      val snapTs = backupStore.getSafetySnapshotTimestamp()
+      _backupUiState.update {
+        it.copy(
+          currentCounts = counts,
+          lastBackupTimestamp = lastTs,
+          safetySnapshotTimestamp = snapTs
+        )
+      }
+    }
+  }
+
+  fun dismissBackupSheet() {
+    if (_backupUiState.value.isBusy) return
+    _backupUiState.update {
+      it.copy(isSheetOpen = false, pendingImport = null, feedback = null)
+    }
+  }
+
+  fun updateBackupOptions(options: BackupOptions) {
+    if (_backupUiState.value.isBusy) return
+    _backupUiState.update { it.copy(exportOptions = options, feedback = null) }
+  }
+
+  fun suggestedBackupFileName(): String = LibraryBackupCodec.suggestedFileName()
+
+  fun reportBackupError(message: String) {
+    _backupUiState.update { it.copy(feedback = BackupFeedback(message, isError = true)) }
+  }
+
+  fun exportBackupToUri(uri: Uri) {
+    val state = _backupUiState.value
+    if (state.isBusy) return
+    val options = state.exportOptions
+    if (!options.hasAnySelection) {
+      reportBackupError("Select at least one section to export.")
+      return
+    }
+    viewModelScope.launch {
+      _backupUiState.update {
+        it.copy(isBusy = true, busyMessage = "Creating backup…", feedback = null)
+      }
+      try {
+        flushPendingProgressSaveNow()
+        val prefsSnapshot = currentBackupPreferences()
+        val payload = repository.captureBackupPayload(
+          options = options,
+          preferences = prefsSnapshot,
+          appVersion = BuildConfig.VERSION_NAME
+        )
+        val json = withContext(Dispatchers.Default) { LibraryBackupCodec.encode(payload) }
+        withContext(Dispatchers.IO) {
+          val resolver = getApplication<Application>().contentResolver
+          val stream = try {
+            resolver.openOutputStream(uri, "wt")
+          } catch (_: Exception) {
+            resolver.openOutputStream(uri)
+          } ?: throw java.io.IOException("Could not open destination file.")
+          stream.use { out ->
+            out.write(json.toByteArray(Charsets.UTF_8))
+            out.flush()
+          }
+          backupStore.setLastBackupTimestamp(payload.exportedAt)
+        }
+        val counts = repository.getBackupSummaryCounts()
+        _backupUiState.update {
+          it.copy(
+            isBusy = false,
+            busyMessage = null,
+            currentCounts = counts,
+            lastBackupTimestamp = payload.exportedAt,
+            feedback = BackupFeedback(formatExportFeedback(payload), isError = false)
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        _backupUiState.update {
+          it.copy(
+            isBusy = false,
+            busyMessage = null,
+            feedback = BackupFeedback("Could not export backup to that location. Try another folder.", isError = true)
+          )
+        }
+      }
+    }
+  }
+
+  fun inspectBackupUri(uri: Uri) {
+    if (_backupUiState.value.isBusy) return
+    viewModelScope.launch {
+      _backupUiState.update {
+        it.copy(isSheetOpen = true, isBusy = true, busyMessage = "Reading backup file…", feedback = null)
+      }
+      try {
+        val (displayName, rawJson) = withContext(Dispatchers.IO) {
+          val name = queryDisplayName(uri)
+          val resolver = getApplication<Application>().contentResolver
+          val content = resolver.openInputStream(uri)?.use { stream ->
+            LibraryBackupCodec.readBoundedUtf8(stream)
+          }
+          name to content
+        }
+        if (rawJson == null) {
+          _backupUiState.update {
+            it.copy(
+              isBusy = false,
+              busyMessage = null,
+              feedback = BackupFeedback("Could not read file, or it exceeds the 10 MB limit.", isError = true)
+            )
+          }
+          return@launch
+        }
+        when (val parsed = withContext(Dispatchers.Default) { LibraryBackupCodec.decode(rawJson) }) {
+          is BackupParseResult.Success -> {
+            _backupUiState.update {
+              it.copy(
+                isBusy = false,
+                busyMessage = null,
+                pendingImport = PendingBackupImport(
+                  fileName = displayName,
+                  payload = parsed.payload,
+                  skippedCount = parsed.skippedCount,
+                  mode = RestoreMode.MERGE,
+                  fromSafetySnapshot = false
+                )
+              )
+            }
+          }
+          is BackupParseResult.Error -> {
+            _backupUiState.update {
+              it.copy(
+                isBusy = false,
+                busyMessage = null,
+                feedback = BackupFeedback(parsed.message, isError = true)
+              )
+            }
+          }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        _backupUiState.update {
+          it.copy(
+            isBusy = false,
+            busyMessage = null,
+            feedback = BackupFeedback("Could not open the selected backup file.", isError = true)
+          )
+        }
+      }
+    }
+  }
+
+  fun inspectSafetySnapshot() {
+    if (_backupUiState.value.isBusy) return
+    viewModelScope.launch {
+      _backupUiState.update {
+        it.copy(isBusy = true, busyMessage = "Loading snapshot…", feedback = null)
+      }
+      val raw = withContext(Dispatchers.IO) { backupStore.readSafetySnapshot() }
+      if (raw.isNullOrBlank()) {
+        _backupUiState.update {
+          it.copy(
+            isBusy = false,
+            busyMessage = null,
+            safetySnapshotTimestamp = 0L,
+            feedback = BackupFeedback("Recovery snapshot is no longer available.", isError = true)
+          )
+        }
+        return@launch
+      }
+      when (val parsed = withContext(Dispatchers.Default) { LibraryBackupCodec.decode(raw) }) {
+        is BackupParseResult.Success -> {
+          _backupUiState.update {
+            it.copy(
+              isBusy = false,
+              busyMessage = null,
+              pendingImport = PendingBackupImport(
+                fileName = "Pre-restore snapshot",
+                payload = parsed.payload,
+                skippedCount = parsed.skippedCount,
+                mode = RestoreMode.REPLACE,
+                fromSafetySnapshot = true
+              )
+            )
+          }
+        }
+        is BackupParseResult.Error -> {
+          _backupUiState.update {
+            it.copy(
+              isBusy = false,
+              busyMessage = null,
+              feedback = BackupFeedback(parsed.message, isError = true)
+            )
+          }
+        }
+      }
+    }
+  }
+
+  fun setRestoreMode(mode: RestoreMode) {
+    if (_backupUiState.value.isBusy) return
+    _backupUiState.update { state ->
+      val current = state.pendingImport ?: return@update state
+      state.copy(pendingImport = current.copy(mode = mode))
+    }
+  }
+
+  fun cancelPendingImport() {
+    if (_backupUiState.value.isBusy) return
+    _backupUiState.update { it.copy(pendingImport = null, feedback = null) }
+  }
+
+  fun confirmPendingImport() {
+    val state = _backupUiState.value
+    val pending = state.pendingImport ?: return
+    if (state.isBusy) return
+    viewModelScope.launch {
+      _backupUiState.update {
+        it.copy(isBusy = true, busyMessage = "Restoring backup…", feedback = null)
+      }
+      try {
+        flushPendingProgressSaveNow()
+        if (pending.mode == RestoreMode.REPLACE && !pending.fromSafetySnapshot) {
+          val existing = repository.captureBackupPayload(
+            options = BackupOptions(includeLibrary = true, includeProgress = true, includePreferences = true),
+            preferences = currentBackupPreferences(),
+            appVersion = BuildConfig.VERSION_NAME
+          )
+          val hasData = existing.mangas.any { it.isFavorite || it.readingStatus != "NONE" } ||
+            existing.chapters.isNotEmpty() ||
+            existing.history.isNotEmpty()
+          if (hasData) {
+            val snapJson = withContext(Dispatchers.Default) { LibraryBackupCodec.encode(existing) }
+            val saved = withContext(Dispatchers.IO) {
+              backupStore.saveSafetySnapshot(snapJson, existing.exportedAt)
+            }
+            if (!saved) {
+              _backupUiState.update {
+                it.copy(
+                  isBusy = false,
+                  busyMessage = null,
+                  feedback = BackupFeedback(
+                    "Could not save a recovery snapshot before replacing. Free up space or use Merge.",
+                    isError = true
+                  )
+                )
+              }
+              return@launch
+            }
+          }
+        }
+        val result = repository.restoreBackupPayload(pending.payload, pending.mode)
+        if (result.restoredPreferences && pending.payload.preferences != null) {
+          applyRestoredPreferences(pending.payload.preferences)
+        }
+        val counts = repository.getBackupSummaryCounts()
+        val snapTs = withContext(Dispatchers.IO) { backupStore.getSafetySnapshotTimestamp() }
+        _backupUiState.update {
+          it.copy(
+            isBusy = false,
+            busyMessage = null,
+            pendingImport = null,
+            currentCounts = counts,
+            safetySnapshotTimestamp = snapTs,
+            feedback = BackupFeedback(formatRestoreFeedback(result), isError = false)
+          )
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        _backupUiState.update {
+          it.copy(
+            isBusy = false,
+            busyMessage = null,
+            feedback = BackupFeedback("Restore failed. Your existing data was left unchanged.", isError = true)
+          )
+        }
+      }
+    }
+  }
+
+  private suspend fun flushPendingProgressSaveNow() {
+    progressSaveJob?.cancel()
+    progressSaveJob = null
+    val pending = pendingProgressSave
+    pendingProgressSave = null
+    if (pending != null) {
+      persistProgress(pending)
+    }
+  }
+
+  private fun currentBackupPreferences(): BackupPreferences {
+    return BackupPreferences(
+      readerMode = _readerMode.value,
+      readerBackground = _readerBackground.value,
+      readerBrightness = _readerBrightness.value,
+      pageTransitionStyle = _pageTransitionStyle.value,
+      targetTranslationLang = _targetTranslationLang.value,
+      amoledModeEnabled = _amoledModeEnabled.value,
+      isOfflineOnlyMode = _isOfflineOnlyMode.value
+    )
+  }
+
+  private fun applyRestoredPreferences(prefs: BackupPreferences) {
+    _readerMode.value = prefs.readerMode
+    _readerBackground.value = prefs.readerBackground
+    _readerBrightness.value = prefs.readerBrightness.coerceIn(0.1f, 1.0f)
+    _pageTransitionStyle.value = prefs.pageTransitionStyle
+    _targetTranslationLang.value = prefs.targetTranslationLang
+    _amoledModeEnabled.value = prefs.amoledModeEnabled
+    _isOfflineOnlyMode.value = prefs.isOfflineOnlyMode
+  }
+
+  private fun queryDisplayName(uri: Uri): String {
+    val raw = runCatching {
+      getApplication<Application>().contentResolver.query(
+        uri,
+        arrayOf(OpenableColumns.DISPLAY_NAME),
+        null,
+        null,
+        null
+      )?.use { cursor ->
+        if (cursor.moveToFirst()) {
+          val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+          if (idx >= 0) cursor.getString(idx) else null
+        } else null
+      }
+    }.getOrNull()
+    return LibraryBackupCodec.sanitizeDisplayName(raw)
+  }
+
+  private fun formatExportFeedback(payload: BackupPayload): String {
+    val libraryCount = payload.mangas.count { it.isFavorite || it.readingStatus != "NONE" }
+    val chapterCount = payload.chapters.count { it.isRead || it.readProgressPage > 1 }
+    val parts = buildList {
+      if (payload.includeLibrary) add("$libraryCount ${if (libraryCount == 1) "title" else "titles"}")
+      if (payload.includeProgress) {
+        add("$chapterCount ${if (chapterCount == 1) "chapter" else "chapters"}")
+        add("${payload.history.size} history")
+      }
+      if (payload.includePreferences && payload.preferences != null) add("preferences")
+    }
+    return if (parts.isEmpty()) "Backup exported." else "Backup exported · ${parts.joinToString(", ")}"
+  }
+
+  private fun formatRestoreFeedback(result: RestoreResult): String {
+    val prefix = if (result.mode == RestoreMode.REPLACE) "Replaced and restored" else "Restored"
+    val parts = buildList {
+      if (result.restoredMangas > 0) add("${result.restoredMangas} ${if (result.restoredMangas == 1) "title" else "titles"}")
+      if (result.restoredChapters > 0) add("${result.restoredChapters} ${if (result.restoredChapters == 1) "chapter" else "chapters"}")
+      if (result.restoredHistory > 0) add("${result.restoredHistory} history")
+      if (result.restoredPreferences) add("preferences")
+    }
+    return if (parts.isEmpty()) "$prefix · everything is up to date." else "$prefix · ${parts.joinToString(", ")}"
   }
 
   // Voice Reader Actions

@@ -47,16 +47,19 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
+import com.example.R
 import com.example.data.local.HistoryEntity
 import com.example.data.model.ReaderMode
 import com.example.data.remote.AppUpdateState
 import com.example.ui.MangaViewModel
 import com.example.ui.components.KuroScreenHeader
+import com.example.ui.components.formatBackupTimestamp
 import com.example.ui.components.openExternalUrl
 import com.example.ui.theme.CoralRose
 import com.example.ui.theme.EmeraldGreen
@@ -71,6 +74,7 @@ fun DownloadsHistoryScreen(
   onOpenDetails: (String) -> Unit,
   onResumeHistory: ((String, String, Int) -> Unit)? = null,
   onOpenDrawer: () -> Unit = {},
+  onOpenBackupRestore: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val downloadedMangas by viewModel.downloadedMangas.collectAsStateWithLifecycle()
@@ -79,6 +83,7 @@ fun DownloadsHistoryScreen(
   val isOfflineOnly by viewModel.isOfflineOnlyMode.collectAsStateWithLifecycle()
   val readerMode by viewModel.readerMode.collectAsStateWithLifecycle()
   val appUpdateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+  val backupUiState by viewModel.backupUiState.collectAsStateWithLifecycle()
   val context = LocalContext.current
 
   var showClearDownloadsDialog by remember { mutableStateOf(false) }
@@ -189,6 +194,58 @@ fun DownloadsHistoryScreen(
           }
 
           Spacer(modifier = Modifier.height(10.dp))
+          HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant,
+            thickness = 0.5.dp,
+            modifier = Modifier.padding(horizontal = 18.dp)
+          )
+        }
+      }
+
+      // Backup & restore section (flat inline row)
+      item(key = "backup_restore_section") {
+        val lastBackupLabel = formatBackupTimestamp(backupUiState.lastBackupTimestamp)
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .testTag("storage_backup_section")
+        ) {
+          Row(
+            modifier = Modifier
+              .fillMaxWidth()
+              .heightIn(min = 58.dp)
+              .padding(start = 18.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Column(modifier = Modifier.weight(1f)) {
+              Text(
+                text = stringResource(R.string.backup_restore_title),
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+              )
+              Text(
+                text = if (lastBackupLabel != null) "Last backup · $lastBackupLabel"
+                else "Export or import your library as JSON",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMutedDark
+              )
+            }
+            TextButton(
+              onClick = onOpenBackupRestore,
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("storage_backup_manage_button")
+            ) {
+              Text(
+                text = stringResource(R.string.backup_restore_manage),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary
+              )
+            }
+          }
+          Spacer(modifier = Modifier.height(8.dp))
           HorizontalDivider(
             color = MaterialTheme.colorScheme.outlineVariant,
             thickness = 0.5.dp,

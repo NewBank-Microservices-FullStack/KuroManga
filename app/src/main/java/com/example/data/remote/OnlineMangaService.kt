@@ -364,17 +364,17 @@ class OnlineMangaService(appContext: Context? = null) {
 
       val asuraDef = async {
         withTimeoutOrNull(8_000L) {
-          val orderedUrl = "https://asuracomic.net/series?page=1&order=$asuraOrder"
+          val orderedUrl = "https://asurascans.com/browse?page=1&order=$asuraOrder"
           val html = executeGet(orderedUrl, fastFail = true)
           val direct = if (!html.isNullOrBlank()) {
-            (parseAsuraNextPayload(html) + parseAsuraCatalogHtml(html)).distinctBy { it.id }
+            (parseAsuraAstroCatalog(html) + parseAsuraNextPayload(html) + parseAsuraCatalogHtml(html)).distinctBy { it.id }
           } else emptyList()
 
           if (direct.isNotEmpty()) direct
           else if (period == LeaderboardPeriod.WEEKLY) {
-            val homeHtml = executeGet("https://asuracomic.net/", fastFail = true)
+            val homeHtml = executeGet("https://asurascans.com/", fastFail = true)
             if (!homeHtml.isNullOrBlank()) {
-              (parseAsuraNextPayload(homeHtml) + parseAsuraCatalogHtml(homeHtml)).distinctBy { it.id }
+              (parseAsuraAstroCatalog(homeHtml) + parseAsuraNextPayload(homeHtml) + parseAsuraCatalogHtml(homeHtml)).distinctBy { it.id }
             } else emptyList()
           } else {
             emptyList()
@@ -394,7 +394,7 @@ class OnlineMangaService(appContext: Context? = null) {
       val melonList = melonDef.await()
 
       if (allowHeadless && asuraList.isEmpty() && melonList.isEmpty()) {
-        val fallbackUrl = "https://asuracomic.net/series?page=1&order=$asuraOrder"
+        val fallbackUrl = "https://asurascans.com/browse?page=1&order=$asuraOrder"
         val res = headlessScraper?.extractCatalog(
           url = fallbackUrl,
           extractorJs = SourceExtractionScripts.ASURA_CATALOG_EXTRACT_JS,
@@ -442,91 +442,203 @@ class OnlineMangaService(appContext: Context? = null) {
   suspend fun fetchChapterPages(
     chapter: ChapterEntity,
     manga: MangaEntity? = null,
-    forceRefresh: Boolean = false
-  ): List<String> = withContext(Dispatchers.IO) {
+    forceRefresh: Boolean = false,
+    knownCoverUrls: Collection<String> = emptyList()
+  ): List<String> = fetchChapterPagesDetailed(chapter, manga, forceRefresh, knownCoverUrls).pages
+
+  suspend fun fetchChapterPagesDetailed(
+    chapter: ChapterEntity,
+    manga: MangaEntity? = null,
+    forceRefresh: Boolean = false,
+    knownCoverUrls: Collection<String> = emptyList()
+  ): ChapterPagesResult = withContext(Dispatchers.IO) {
+    val combinedCovers = if (manga?.coverUrl.isNullOrBlank()) {
+      knownCoverUrls
+    } else {
+      knownCoverUrls + manga!!.coverUrl!!
+    }
+    val primarySource = manga?.sourceName?.let { OnlineSource.fromCode(it) }
     if (!forceRefresh && !chapter.pageUrlsJson.isNullOrBlank()) {
       val parsed = parseJsonStringList(chapter.pageUrlsJson)
-      if (parsed.isNotEmpty()) return@withContext parsed
+      val poisoned = AsuraChapterParser.isLikelyPoisonedPageCache(
+        chapterUrl = chapter.sourceUrl,
+        cachedUrls = parsed,
+        knownCoverUrls = combinedCovers
+      )
+      if (parsed.isNotEmpty() && !poisoned) {
+        return@withContext ChapterPagesResult(
+          pages = parsed,
+          resolvedUrl = chapter.sourceUrl,
+          resolvedSource = primarySource
+        )
+      }
     }
 
     val url = chapter.sourceUrl
-    val primaryPages = if (!url.isNullOrBlank()) {
+    val primaryResult = if (!url.isNullOrBlank()) {
       when {
         url.startsWith("mangadex://chapter/") -> {
           val chId = url.removePrefix("mangadex://chapter/")
-          fetchMangaDexChapterPages(chId)
+          val pages = fetchMangaDexChapterPages(chId)
+          if (pages.isNotEmpty()) {
+            ChapterPagesResult(pages = pages, resolvedUrl = url, resolvedSource = OnlineSource.MANGADEX)
+          } else {
+            ChapterPagesResult(
+              resolvedUrl = url,
+              failureKind = ChapterFetchFailure.NETWORK_OR_TIMEOUT,
+              userMessage = "MangaDex did not return chapter images right now.",
+              debugDetail = "MANGADEX • chapter $chId • 0 pages"
+            )
+          }
         }
         url.contains("mangapill", ignoreCase = true) -> {
-          fetchMangaPillChapterPages(url)
+          val pages = fetchMangaPillChapterPages(url)
+          if (pages.isNotEmpty()) {
+            ChapterPagesResult(pages = pages, resolvedUrl = url, resolvedSource = OnlineSource.MANGAPILL)
+          } else {
+            ChapterPagesResult(
+              resolvedUrl = url,
+              failureKind = ChapterFetchFailure.NETWORK_OR_TIMEOUT,
+              userMessage = "MangaPill did not return chapter images right now.",
+              debugDetail = "MANGAPILL • ${SourceDiagnosticsFormatter.extractHost(url) ?: "mangapill"} • 0 pages"
+            )
+          }
         }
         url.contains("weebcentral", ignoreCase = true) -> {
-          fetchWeebCentralChapterPages(url)
+          val pages = fetchWeebCentralChapterPages(url)
+          if (pages.isNotEmpty()) {
+            ChapterPagesResult(pages = pages, resolvedUrl = url, resolvedSource = OnlineSource.WEEBCENTRAL)
+          } else {
+            ChapterPagesResult(
+              resolvedUrl = url,
+              failureKind = ChapterFetchFailure.NETWORK_OR_TIMEOUT,
+              userMessage = "WeebCentral did not return chapter images right now.",
+              debugDetail = "WEEBCENTRAL • ${SourceDiagnosticsFormatter.extractHost(url) ?: "weebcentral"} • 0 pages"
+            )
+          }
         }
-        url.contains("asuracomic", ignoreCase = true) || url.contains("asurascans", ignoreCase = true) -> {
-          fetchAsuraChapterPages(url)
+        AsuraChapterParser.isAsuraUrl(url) -> {
+          fetchAsuraChapterPagesDetailed(
+            chapterUrl = url,
+            seriesUrl = manga?.sourceUrl,
+            mangaTitle = manga?.title,
+            knownCoverUrls = combinedCovers,
+            expectedChapterNumber = chapter.chapterNumber,
+            forceRefresh = forceRefresh
+          )
         }
         url.contains("mangamelon", ignoreCase = true) -> {
-          fetchMangaMelonChapterPages(url)
+          val pages = fetchMangaMelonChapterPages(url)
+          if (pages.isNotEmpty()) {
+            ChapterPagesResult(pages = pages, resolvedUrl = url, resolvedSource = OnlineSource.MANGAMELON)
+          } else {
+            ChapterPagesResult(
+              resolvedUrl = url,
+              failureKind = ChapterFetchFailure.NETWORK_OR_TIMEOUT,
+              userMessage = "MangaMelon did not return chapter images right now.",
+              debugDetail = "MANGAMELON • ${SourceDiagnosticsFormatter.extractHost(url) ?: "mangamelon"} • 0 pages"
+            )
+          }
         }
         else -> {
-          fetchGenericChapterPages(url)
+          val pages = fetchGenericChapterPages(url)
+          if (pages.isNotEmpty()) {
+            ChapterPagesResult(pages = pages, resolvedUrl = url, resolvedSource = primarySource)
+          } else {
+            ChapterPagesResult(
+              resolvedUrl = url,
+              failureKind = ChapterFetchFailure.PARSER_EMPTY,
+              userMessage = "No readable chapter pages were detected at this link.",
+              debugDetail = "${manga?.sourceName ?: "WEB"} • ${SourceDiagnosticsFormatter.extractHost(url) ?: "unknown"} • 0 pages"
+            )
+          }
         }
       }
-    } else emptyList()
-
-    if (primaryPages.isNotEmpty()) return@withContext primaryPages
-
-    // Automatic cross-source mirror rescue if the primary source timed out or failed
-    if (manga != null) {
-      val rescued = fetchChapterPagesFromMirrors(manga, chapter)
-      if (rescued.isNotEmpty()) return@withContext rescued
+    } else {
+      ChapterPagesResult(
+        failureKind = ChapterFetchFailure.NOT_FOUND_OR_REDIRECT,
+        userMessage = "This chapter has no source URL saved. Refresh the chapter list from the series page.",
+        debugDetail = "${manga?.sourceName ?: "UNKNOWN"} • missing chapter URL"
+      )
     }
 
-    emptyList()
+    if (primaryResult.isSuccess) return@withContext primaryResult
+
+    // Automatic cross-source mirror rescue if the primary source failed
+    if (manga != null) {
+      val (rescuedPages, rescuedSource) = fetchChapterPagesFromMirrors(manga, chapter)
+      if (rescuedPages.isNotEmpty()) {
+        return@withContext ChapterPagesResult(
+          pages = rescuedPages,
+          resolvedUrl = primaryResult.resolvedUrl,
+          resolvedSource = rescuedSource
+        )
+      }
+      val baseDetail = primaryResult.debugDetail.orEmpty()
+      val mergedDetail = if (baseDetail.isBlank()) "mirrors checked" else "$baseDetail • mirrors checked"
+      return@withContext primaryResult.copy(debugDetail = mergedDetail)
+    }
+
+    primaryResult
   }
 
   private suspend fun fetchChapterPagesFromMirrors(
     manga: MangaEntity,
     chapter: ChapterEntity
-  ): List<String> {
+  ): Pair<List<String>, OnlineSource?> {
     val failedSource = manga.sourceName.uppercase()
-    val candidates = mutableListOf<MangaEntity>()
+    val candidates = mutableListOf<Pair<MangaEntity, OnlineSource>>()
 
-    if (failedSource != "ASURA") {
-      runCatching { fetchAsuraCatalog(1, manga.title, allowHeadless = false) }.getOrNull()
-        ?.maxByOrNull { scoreSearchMatch(it, manga.title) }
+    if (failedSource != "MANGADEX") {
+      withTimeoutOrNull(6_000L) {
+        runCatching { fetchMangaDexCatalog(1, manga.title, "ALL", allowHeadless = false) }.getOrNull()
+      }?.maxByOrNull { scoreSearchMatch(it, manga.title) }
         ?.takeIf { scoreSearchMatch(it, manga.title) >= 350 }
-        ?.let { candidates.add(it) }
-    }
-    if (failedSource != "MANGAMELON") {
-      runCatching { fetchMangaMelonCatalog(1, manga.title, allowHeadless = false) }.getOrNull()
-        ?.maxByOrNull { scoreSearchMatch(it, manga.title) }
-        ?.takeIf { scoreSearchMatch(it, manga.title) >= 350 }
-        ?.let { candidates.add(it) }
+        ?.let { candidates.add(it to OnlineSource.MANGADEX) }
     }
     if (failedSource != "MANGAPILL") {
-      runCatching { fetchMangaPillCatalog(1, manga.title) }.getOrNull()
-        ?.maxByOrNull { scoreSearchMatch(it, manga.title) }
+      withTimeoutOrNull(6_000L) {
+        runCatching { fetchMangaPillCatalog(1, manga.title) }.getOrNull()
+      }?.maxByOrNull { scoreSearchMatch(it, manga.title) }
         ?.takeIf { scoreSearchMatch(it, manga.title) >= 350 }
-        ?.let { candidates.add(it) }
+        ?.let { candidates.add(it to OnlineSource.MANGAPILL) }
     }
     if (failedSource != "WEEBCENTRAL") {
-      runCatching { fetchWeebCentralCatalog(1, manga.title, allowHeadless = false) }.getOrNull()
-        ?.maxByOrNull { scoreSearchMatch(it, manga.title) }
+      withTimeoutOrNull(6_000L) {
+        runCatching { fetchWeebCentralCatalog(1, manga.title, allowHeadless = false) }.getOrNull()
+      }?.maxByOrNull { scoreSearchMatch(it, manga.title) }
         ?.takeIf { scoreSearchMatch(it, manga.title) >= 350 }
-        ?.let { candidates.add(it) }
+        ?.let { candidates.add(it to OnlineSource.WEEBCENTRAL) }
+    }
+    if (failedSource != "MANGAMELON") {
+      withTimeoutOrNull(6_000L) {
+        runCatching { fetchMangaMelonCatalog(1, manga.title, allowHeadless = false) }.getOrNull()
+      }?.maxByOrNull { scoreSearchMatch(it, manga.title) }
+        ?.takeIf { scoreSearchMatch(it, manga.title) >= 350 }
+        ?.let { candidates.add(it to OnlineSource.MANGAMELON) }
+    }
+    if (failedSource != "ASURA") {
+      withTimeoutOrNull(6_000L) {
+        runCatching { fetchAsuraCatalog(1, manga.title, allowHeadless = false) }.getOrNull()
+      }?.maxByOrNull { scoreSearchMatch(it, manga.title) }
+        ?.takeIf { scoreSearchMatch(it, manga.title) >= 350 }
+        ?.let { candidates.add(it to OnlineSource.ASURA) }
     }
 
-    for (mirrorManga in candidates) {
-      val mirrorChapters = runCatching { fetchChapters(mirrorManga) }.getOrDefault(emptyList())
+    for ((mirrorManga, mirrorSource) in candidates) {
+      val mirrorChapters = withTimeoutOrNull(8_000L) {
+        runCatching { fetchChapters(mirrorManga) }.getOrDefault(emptyList())
+      } ?: emptyList()
       val matchingCh = mirrorChapters.minByOrNull { abs(it.chapterNumber - chapter.chapterNumber) }
       if (matchingCh != null && abs(matchingCh.chapterNumber - chapter.chapterNumber) <= 0.2f) {
-        val pages = runCatching { fetchChapterPages(matchingCh, manga = null, forceRefresh = true) }
-          .getOrDefault(emptyList())
-        if (pages.isNotEmpty()) return pages
+        val pages = withTimeoutOrNull(12_000L) {
+          runCatching { fetchChapterPages(matchingCh, manga = null, forceRefresh = true) }
+            .getOrDefault(emptyList())
+        } ?: emptyList()
+        if (pages.isNotEmpty()) return pages to mirrorSource
       }
     }
-    return emptyList()
+    return emptyList<String>() to null
   }
 
   private suspend fun fetchFallbackChaptersFromMirrors(manga: MangaEntity): List<ChapterEntity> {
@@ -1428,7 +1540,7 @@ class OnlineMangaService(appContext: Context? = null) {
     fun finalizeAsura(items: List<MangaEntity>): List<MangaEntity> =
       if (isSearch) SourceParsers.filterSearchCandidates(items, listOf(trimmed)) else items.take(24)
 
-    // Tier 1a: Direct AsuraComic JSON API (when searching, verify results match the query)
+    // Tier 1a: Direct Asura Scans JSON API (when searching, verify results match the query)
     val apiUrls = SourceParsers.buildAsuraApiSearchUrls(page, trimmed)
     var lastHttp = HttpGetResult(finalUrl = apiUrls.first())
     for (apiUrl in apiUrls) {
@@ -1440,7 +1552,6 @@ class OnlineMangaService(appContext: Context? = null) {
       }
       if (!apiResp.isOk) {
         notes.add("API: ${apiResp.errorMessage ?: "HTTP ${apiResp.statusCode ?: "?"}"}")
-        if (apiResp.statusCode == null || apiResp.statusCode >= 400) break
         continue
       }
       val apiParsed = SourceParsers.parseAsuraApiJson(apiResp.body!!, maxItems = parseCap)
@@ -1465,19 +1576,18 @@ class OnlineMangaService(appContext: Context? = null) {
       }
     }
 
-    // Tier 1b: Direct HTML (__next_f + anchors)
+    // Tier 1b: Direct HTML (Astro islands + __next_f + anchors)
     val encPlus = if (isSearch) URLEncoder.encode(trimmed, "UTF-8") else ""
-    val encPct = encPlus.replace("+", "%20")
     val candidateUrls = if (isSearch) {
       listOf(
-        "https://asuracomic.net/series?page=$page&name=$encPlus",
-        "https://asuracomic.net/series?page=$page&name=$encPct",
-        "https://asuracomic.net/series?page=$page&search=$encPlus"
+        "https://asurascans.com/browse?page=$page&search=$encPlus",
+        "https://asurascans.com/browse?page=$page&q=$encPlus",
+        "https://asurascans.com/comics?page=$page&search=$encPlus"
       ).distinct()
     } else if (page == 1) {
-      listOf("https://asuracomic.net/series?page=1", "https://asuracomic.net/")
+      listOf("https://asurascans.com/browse?page=1", "https://asurascans.com/")
     } else {
-      listOf("https://asuracomic.net/series?page=$page")
+      listOf("https://asurascans.com/browse?page=$page")
     }
 
     for (u in candidateUrls) {
@@ -1488,9 +1598,10 @@ class OnlineMangaService(appContext: Context? = null) {
         break
       }
       if (resp.isOk) {
-        val nextParsed = parseAsuraNextPayload(resp.body!!, maxResults = parseCap)
+        val astroParsed = parseAsuraAstroCatalog(resp.body!!, maxResults = parseCap)
+        val nextParsed = parseAsuraNextPayload(resp.body, maxResults = parseCap)
         val domParsed = parseAsuraCatalogHtml(resp.body, maxResults = parseCap)
-        val merged = (nextParsed + domParsed).distinctBy { it.id }
+        val merged = (astroParsed + nextParsed + domParsed).distinctBy { it.id }
         val matched = finalizeAsura(merged)
         if (matched.isNotEmpty()) {
           return SourceCatalogUpdate(
@@ -1527,7 +1638,7 @@ class OnlineMangaService(appContext: Context? = null) {
       diagnosticFromHttp(OnlineSource.ASURA, lastHttp, notes.joinToString("; "))
     )
 
-    // Tier 2: Behind-surface visible Chromium WebView extraction (DOM + __next_f + generic card fallback)
+    // Tier 2: Behind-surface visible Chromium WebView extraction (DOM + Astro + __next_f)
     val webTargets = if (isSearch) listOf(candidateUrls.first()) else candidateUrls
     var lastWeb = WebExtractionResult(finalUrl = webTargets.first(), errorReason = "Not run")
     for ((idx, u) in webTargets.withIndex()) {
@@ -1561,10 +1672,10 @@ class OnlineMangaService(appContext: Context? = null) {
       if (web.challengeDetected || web.rendererCrashed) break
     }
 
-    // Tier 3: Interactive search-form submission on asuracomic.net/series if URL params didn't match
+    // Tier 3: Interactive search-form submission on asurascans.com/browse if URL params didn't match
     if (isSearch && !lastWeb.challengeDetected && !lastWeb.rendererCrashed) {
       val formWeb = scraper.extractCatalog(
-        url = "https://asuracomic.net/series?page=1",
+        url = "https://asurascans.com/browse",
         extractorJs = SourceExtractionScripts.ASURA_CATALOG_EXTRACT_JS,
         minItems = 1,
         timeoutMs = 20_000L,
@@ -1627,7 +1738,7 @@ class OnlineMangaService(appContext: Context? = null) {
 
     val slugRegex = Regex(""""slug"\s*:\s*"([a-z0-9][a-z0-9-]{2,})"""")
     val nameFieldRegex = Regex(""""(?:name|title)"\s*:\s*"([^"\\]{2,120})"""")
-    val coverFieldRegex = Regex("""https://[^"'\s\\<>]+/storage/media/[^"'\s\\<>]+""")
+    val coverFieldRegex = Regex("""(?:https://[^"'\s\\<>]+)?/(?:asura-images|storage/media)/[^"'\s\\<>]+""")
     val skipNames = setOf(
       "ongoing", "completed", "hiatus", "dropped", "coming soon", "manhwa", "manga", "manhua"
     )
@@ -1637,11 +1748,12 @@ class OnlineMangaService(appContext: Context? = null) {
 
     for (m in slugRegex.findAll(cleaned)) {
       val slug = m.groupValues[1].trim()
-      if (slug.contains("chapter", true) || slug.length < 4 || !seen.add(slug)) continue
+      if (slug.contains("chapter", true) || slug.contains("novel", true) || slug.length < 4 || !seen.add(slug)) continue
 
       val winStart = (m.range.first - 650).coerceAtLeast(0)
       val winEnd = (m.range.last + 650).coerceAtMost(cleaned.length)
       val snippet = cleaned.substring(winStart, winEnd)
+      if (Regex(""""(?:type|series_type|comic_type|kind)"\s*:\s*"[^"]*novel""", RegexOption.IGNORE_CASE).containsMatchIn(snippet)) continue
 
       val slugRelStart = m.range.first - winStart
       val slugRelEnd = m.range.last - winStart
@@ -1699,20 +1811,20 @@ class OnlineMangaService(appContext: Context? = null) {
           .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase() } }
           .takeIf { it.length >= 3 && it.lowercase() !in skipNames }
         ?: continue
-      val cover = coverFieldRegex.find(snippet)?.value
+      val cover = AsuraChapterParser.normalizeMediaUrl(coverFieldRegex.find(snippet)?.value)
 
       results.add(
         MangaEntity(
           id = "asura-${slug.replace(Regex("[^a-zA-Z0-9_-]"), "-")}",
           title = name,
-          altTitle = "AsuraComic Live • Korean Manhwa",
+          altTitle = "Asura Scans Live • Korean Manhwa",
           author = "Asura Scans",
           artist = "Asura Studio",
           coverDrawableName = "cover_shadow_hunter",
           coverUrl = cover,
           sourceName = "ASURA",
-          sourceUrl = "https://asuracomic.net/series/$slug",
-          synopsis = "Loaded live from AsuraComic.",
+          sourceUrl = "https://asurascans.com/comics/$slug",
+          synopsis = "Loaded live from Asura Scans.",
           genres = "Action, Fantasy, Manhwa, Progression",
           comicType = "MANHWA",
           status = "Ongoing",
@@ -1726,48 +1838,133 @@ class OnlineMangaService(appContext: Context? = null) {
     return results
   }
 
-  private fun parseAsuraCatalogHtml(html: String, maxResults: Int = 36): List<MangaEntity> {
+  internal fun parseAsuraAstroCatalog(html: String, maxResults: Int = 36): List<MangaEntity> {
+    if (!html.contains("astro-island", ignoreCase = true)) return emptyList()
+    val islands = AsuraPayloadDecoder.extractAstroIslandProps(html)
+    if (islands.isEmpty()) return emptyList()
+    val results = mutableListOf<MangaEntity>()
+    val seen = hashSetOf<String>()
+
+    fun visit(node: JsonNode, depth: Int) {
+      if (depth > 8 || results.size >= maxResults) return
+      when (node) {
+        is JsonNode.Obj -> {
+          val slug = node.str("slug").trim().trim('/')
+          val title = node.str("title").ifBlank { node.str("name") }.trim()
+          val typeStr = listOf(
+            node.str("type"),
+            node.str("comic_type"),
+            node.str("series_type"),
+            node.str("kind")
+          ).joinToString(" ").lowercase(Locale.ROOT)
+          val rawCover = node.str("cover_url")
+            .ifBlank { node.str("coverUrl") }
+            .ifBlank { node.str("cover") }
+            .ifBlank { node.str("cover_image") }
+            .ifBlank { node.str("thumb") }
+            .ifBlank { node.str("thumbnail") }
+            .ifBlank { node.str("poster") }
+          val hasSeriesSignal = rawCover.isNotBlank() ||
+            node.fields.containsKey("status") ||
+            node.fields.containsKey("chapters_count") ||
+            node.fields.containsKey("rating") ||
+            node.fields.containsKey("latest_chapter")
+          if (slug.length >= 2 && title.length >= 2 && hasSeriesSignal &&
+            !slug.contains("chapter", true) && !typeStr.contains("novel") &&
+            seen.add(slug.lowercase(Locale.ROOT))
+          ) {
+            val cover = AsuraChapterParser.normalizeMediaUrl(rawCover)
+            val status = node.str("status").ifBlank {
+              (node.fields["status"] as? JsonNode.Obj)?.str("name").orEmpty()
+            }.ifBlank { "Ongoing" }
+            val rating = (node.fields["rating"] as? JsonNode.Num)?.value?.toFloat()
+              ?.takeIf { it in 0.5f..5f } ?: 4.9f
+            results.add(
+              MangaEntity(
+                id = "asura-${slug.replace(Regex("[^a-zA-Z0-9_-]"), "-")}",
+                title = decodeHtml(title),
+                altTitle = "Asura Scans Live • Korean Manhwa",
+                author = "Asura Scans",
+                artist = "Asura Studio",
+                coverDrawableName = "cover_shadow_hunter",
+                coverUrl = cover,
+                sourceName = "ASURA",
+                sourceUrl = "https://asurascans.com/comics/$slug",
+                synopsis = "Loaded live from Asura Scans. Chapters and pages stream directly inside KuroManga.",
+                genres = "Action, Fantasy, Manhwa, Progression",
+                comicType = "MANHWA",
+                status = status,
+                rating = rating,
+                views = "Asura Live",
+                totalChapters = 0
+              )
+            )
+          }
+          for (child in node.fields.values) {
+            if (results.size >= maxResults) break
+            visit(child, depth + 1)
+          }
+        }
+        is JsonNode.Arr -> {
+          for (child in node.items) {
+            if (results.size >= maxResults) break
+            visit(child, depth + 1)
+          }
+        }
+        else -> Unit
+      }
+    }
+
+    islands.forEach { visit(it, 0) }
+    return results
+  }
+
+  internal fun parseAsuraCatalogHtml(html: String, maxResults: Int = 36): List<MangaEntity> {
     val results = mutableListOf<MangaEntity>()
     val seenSlugs = mutableSetOf<String>()
+    val numericChapterEnding = Regex("""^[^/]+/\d+(?:\.\d+)?$""")
 
     val anchorRegex = Regex(
-      """<a[^>]+href=["']((?:https?://asuracomic\.net)?/?series/([^"'?#]+))["'][^>]*>(.*?)</a>""",
+      """<a[^>]+href=["']((?:https?://(?:www\.)?asurascans\.com)?/?(?:comics|series)/([^"'?#]+))["'][^>]*>(.*?)</a>""",
       setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
     )
 
     for (match in anchorRegex.findAll(html)) {
       val rawHref = match.groupValues[1].trim()
-      val slug = match.groupValues[2].trim('/')
+      val slugPath = match.groupValues[2].trim('/')
       val innerHtml = match.groupValues[3]
-      if (rawHref.contains("/chapter/") || slug.isBlank() || !seenSlugs.add(slug)) continue
+      val lowHref = rawHref.lowercase(Locale.ROOT)
+      if (lowHref.contains("/chapter/") || lowHref.contains("/chapter-") ||
+        lowHref.contains("/novels/") || numericChapterEnding.matches(slugPath) ||
+        slugPath.isBlank()
+      ) continue
+      val slug = slugPath.substringBefore('/').trim('/')
+      if (slug.isBlank() || !seenSlugs.add(slug.lowercase(Locale.ROOT))) continue
 
       val nearbyStart = (match.range.first - 350).coerceAtLeast(0)
       val nearbyEnd = (match.range.last + 450).coerceAtMost(html.length)
-      val imgUrl = extractFirstImageUrl(innerHtml, "https://asuracomic.net")
-        ?: extractFirstImageUrl(html.substring(nearbyStart, nearbyEnd), "https://asuracomic.net")
+      val rawImgUrl = extractFirstImageUrl(innerHtml, "https://asurascans.com")
+        ?: extractFirstImageUrl(html.substring(nearbyStart, nearbyEnd), "https://asurascans.com")
+      val imgUrl = AsuraChapterParser.normalizeMediaUrl(rawImgUrl) ?: rawImgUrl
 
       val title = extractBestTitleFromHtml(innerHtml, SourceParsers.stripTrailingSlugHash(slug))
       if (title.length < 2) continue
 
-      val fullUrl = when {
-        rawHref.startsWith("http") -> rawHref
-        rawHref.startsWith("/") -> "https://asuracomic.net$rawHref"
-        else -> "https://asuracomic.net/$rawHref"
-      }
+      val fullUrl = "https://asurascans.com/comics/$slug"
       val cleanId = "asura-${slug.replace(Regex("[^a-zA-Z0-9_-]"), "-")}"
 
       results.add(
         MangaEntity(
           id = cleanId,
           title = title,
-          altTitle = "AsuraComic Live • Korean Manhwa",
+          altTitle = "Asura Scans Live • Korean Manhwa",
           author = "Asura Scans",
           artist = "Asura Studio",
           coverDrawableName = "cover_shadow_hunter",
           coverUrl = imgUrl,
           sourceName = "ASURA",
           sourceUrl = fullUrl,
-          synopsis = "Loaded live from AsuraComic. Chapters and pages stream directly inside KuroManga.",
+          synopsis = "Loaded live from Asura Scans. Chapters and pages stream directly inside KuroManga.",
           genres = "Action, Fantasy, Manhwa, Progression",
           comicType = "MANHWA",
           status = "Ongoing",
@@ -1783,51 +1980,66 @@ class OnlineMangaService(appContext: Context? = null) {
 
   private suspend fun fetchAsuraChapters(manga: MangaEntity): List<ChapterEntity> {
     val rawUrl = manga.sourceUrl ?: return emptyList()
-    val seriesUrl = deriveSeriesUrl(rawUrl)
+    val seriesUrl = AsuraChapterParser.migrateLegacySeriesUrl(deriveSeriesUrl(rawUrl))
+      .ifBlank { deriveSeriesUrl(rawUrl) }
 
-    val html = executeGet(seriesUrl)
-    if (!html.isNullOrBlank()) {
-      val parsed = parseAsuraChaptersHtml(html, manga)
+    val resp = executeGetDetailed(seriesUrl)
+    val effectiveSeriesUrl = resp.finalUrl
+      ?.takeIf { AsuraChapterParser.isAsuraUrl(it) && !it.contains("/browse", true) && !it.trimEnd('/').equals(AsuraChapterParser.PRIMARY_ORIGIN, true) }
+      ?.let { deriveSeriesUrl(it) }
+      ?: seriesUrl
+    val effectiveManga = manga.copy(sourceUrl = effectiveSeriesUrl)
+    if (resp.isOk && !resp.body.isNullOrBlank()) {
+      val parsed = parseAsuraChaptersHtml(resp.body, effectiveManga)
       if (parsed.isNotEmpty()) return parsed
     }
 
     val scraper = headlessScraper ?: return emptyList()
     val json = scraper.extractJson(
-      url = seriesUrl,
-      jsScript = HeadlessWebScraper.ASURA_CHAPTERS_EXTRACT_JS,
-      minReadyCheckJs = HeadlessWebScraper.ASURA_CHAPTERS_READY_JS,
+      url = effectiveSeriesUrl,
+      jsScript = SourceExtractionScripts.ASURA_CHAPTERS_EXTRACT_JS,
+      minReadyCheckJs = SourceExtractionScripts.ASURA_CHAPTERS_READY_JS,
       timeoutMs = 14_000L
     ) ?: return emptyList()
 
-    return parseExtractedChaptersPayload(json, manga, "Asura Live")
+    val baseSlug = AsuraChapterParser.extractBaseSlug(effectiveSeriesUrl)
+    val parsed = parseExtractedChaptersPayload(json, effectiveManga, "Asura Live", seriesSlug = baseSlug)
+      .map { ch ->
+        val normUrl = ch.sourceUrl?.let { AsuraChapterParser.normalizeAsuraChapterUrl(it, effectiveSeriesUrl) }
+        ch.copy(sourceUrl = normUrl ?: ch.sourceUrl)
+      }
+    return filterAsuraChaptersToSeries(parsed, effectiveSeriesUrl)
   }
 
-  private fun parseAsuraChaptersHtml(html: String, manga: MangaEntity): List<ChapterEntity> {
+  private fun filterAsuraChaptersToSeries(chapters: List<ChapterEntity>, seriesUrl: String): List<ChapterEntity> {
+    val baseSlug = AsuraChapterParser.extractBaseSlug(seriesUrl)
+    if (baseSlug.length < 3 || chapters.isEmpty()) return chapters
+    val matching = chapters.filter { ch ->
+      val chBase = AsuraChapterParser.extractBaseSlug(ch.sourceUrl)
+      chBase.isNotBlank() && (chBase == baseSlug || chBase.startsWith("$baseSlug-") || baseSlug.startsWith("$chBase-"))
+    }
+    return if (matching.isNotEmpty()) matching else chapters
+  }
+
+  internal fun parseAsuraChaptersHtml(html: String, manga: MangaEntity): List<ChapterEntity> {
+    val seriesUrl = AsuraChapterParser.migrateLegacySeriesUrl(deriveSeriesUrl(manga.sourceUrl ?: ""))
+      .ifBlank { deriveSeriesUrl(manga.sourceUrl ?: "") }
+    val seriesSlug = AsuraChapterParser.extractSeriesSlug(seriesUrl)
     val chapterRegex = Regex(
-      """<a[^>]+href=["']([^"']*?/chapter/([^"'/?#]+))["'][^>]*>(.*?)</a>""",
+      """<a[^>]+href=["']([^"']*?(?:/chapter/|/chapter-)([^"'/?#]+))["'][^>]*>(.*?)</a>""",
       setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
     )
 
     val seen = mutableSetOf<String>()
     val chapters = mutableListOf<ChapterEntity>()
-    for (match in chapterRegex.findAll(html)) {
-      val rawHref = match.groupValues[1].trim()
-      val chPart = match.groupValues[2].trim()
-      val innerText = decodeHtml(stripHtml(match.groupValues[3]))
-
-      val fullUrl = when {
-        rawHref.startsWith("http") -> rawHref
-        rawHref.startsWith("/") -> "https://asuracomic.net$rawHref"
-        else -> "https://asuracomic.net/$rawHref"
-      }
-      if (!seen.add(fullUrl)) continue
-
+    fun addChapter(rawHref: String, chPart: String, innerText: String) {
+      if (rawHref.contains("/novels/", ignoreCase = true)) return
+      val fullUrl = AsuraChapterParser.normalizeAsuraChapterUrl(rawHref, seriesUrl)
+      if (fullUrl.isBlank() || !seen.add(fullUrl)) return
       val chNum = Regex("""(\d+(?:\.\d+)?)""").find(chPart)?.groupValues?.get(1)?.toFloatOrNull()
         ?: Regex("""(\d+(?:\.\d+)?)""").find(innerText)?.groupValues?.get(1)?.toFloatOrNull()
         ?: (chapters.size + 1).toFloat()
-
       val title = innerText.takeIf { it.isNotBlank() && it.length < 80 } ?: "Chapter ${formatChapterNum(chNum)}"
-
       chapters.add(
         ChapterEntity(
           id = "${manga.id}-ch-${chPart.replace(Regex("[^a-zA-Z0-9._-]"), "")}",
@@ -1841,65 +2053,379 @@ class OnlineMangaService(appContext: Context? = null) {
       )
     }
 
-    if (chapters.isEmpty() && html.contains("__next_f")) {
+    for (match in chapterRegex.findAll(html)) {
+      addChapter(
+        rawHref = match.groupValues[1].trim(),
+        chPart = match.groupValues[2].trim(),
+        innerText = decodeHtml(stripHtml(match.groupValues[3]))
+      )
+    }
+
+    // Also match numeric `/comics/<slug>/<num>` chapter links on asurascans.com
+    if (seriesSlug.isNotBlank()) {
+      val numericRegex = Regex(
+        """<a[^>]+href=["']((?:https?://(?:www\.)?asurascans\.com)?/?comics/${Regex.escape(seriesSlug)}/(\d+(?:\.\d+)?))/?["'][^>]*>(.*?)</a>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+      )
+      for (match in numericRegex.findAll(html)) {
+        addChapter(
+          rawHref = match.groupValues[1].trim(),
+          chPart = match.groupValues[2].trim(),
+          innerText = decodeHtml(stripHtml(match.groupValues[3]))
+        )
+      }
+    }
+
+    // Astro island chapter list fallback
+    if (chapters.isEmpty() && seriesSlug.isNotBlank() && html.contains("astro-island", ignoreCase = true)) {
+      val islands = AsuraPayloadDecoder.extractAstroIslandProps(html)
+      fun visitChapters(node: JsonNode, depth: Int) {
+        if (depth > 8) return
+        when (node) {
+          is JsonNode.Obj -> {
+            val chList = (node.fields["chapters"] ?: node.fields["chapterList"] ?: node.fields["chapter_list"]) as? JsonNode.Arr
+            if (chList != null) {
+              for (item in chList.items) {
+                val obj = item as? JsonNode.Obj ?: continue
+                val numNode = obj.fields["number"] ?: obj.fields["chapter_number"] ?: obj.fields["chapterNumber"] ?: obj.fields["name"]
+                val chNum = when (numNode) {
+                  is JsonNode.Num -> numNode.value.toFloat()
+                  is JsonNode.Str -> Regex("""(\d+(?:\.\d+)?)""").find(numNode.value)?.groupValues?.get(1)?.toFloatOrNull()
+                  else -> null
+                } ?: continue
+                val numStr = formatChapterNum(chNum)
+                val rawUrl = obj.str("url").ifBlank { obj.str("href") }.ifBlank {
+                  val chSlug = obj.str("slug")
+                  if (chSlug.isNotBlank()) {
+                    if (chSlug.startsWith("chapter", true)) "https://asurascans.com/comics/$seriesSlug/$chSlug"
+                    else "https://asurascans.com/comics/$seriesSlug/chapter/$chSlug"
+                  } else {
+                    "https://asurascans.com/comics/$seriesSlug/chapter/$numStr"
+                  }
+                }
+                val chTitle = obj.str("title").trim()
+                val label = if (chTitle.isNotBlank() && !chTitle.equals(numStr, true)) "Ch. $numStr: $chTitle" else "Chapter $numStr"
+                addChapter(rawUrl, numStr, label)
+              }
+            } else {
+              node.fields.values.forEach { visitChapters(it, depth + 1) }
+            }
+          }
+          is JsonNode.Arr -> node.items.forEach { visitChapters(it, depth + 1) }
+          else -> Unit
+        }
+      }
+      islands.forEach { visitChapters(it, 0) }
+    }
+
+    if (chapters.isEmpty() && html.contains("__next_f") && seriesSlug.isNotBlank()) {
       val unescaped = html.replace("\\\"", "\"").replace("\\/", "/")
-      val slug = manga.sourceUrl?.substringAfter("series/")?.trim('/') ?: ""
-      if (slug.isNotBlank()) {
-        val numRegex = Regex("""\{[^{}]*"name"\s*:\s*([^,}]+)[^{}]*"title"\s*:\s*"([^"]*)"[^{}]*\}""")
-        for (m in numRegex.findAll(unescaped)) {
-          val rawNum = m.groupValues[1].replace("\"", "").trim()
-          val chNum = rawNum.toFloatOrNull() ?: continue
-          val chTitle = m.groupValues[2].trim()
-          val numStr = formatChapterNum(chNum)
-          val fullUrl = "https://asuracomic.net/series/$slug/chapter/$numStr"
-          if (!seen.add(fullUrl)) continue
-          chapters.add(
-            ChapterEntity(
-              id = "${manga.id}-ch-$numStr",
-              mangaId = manga.id,
-              chapterNumber = chNum,
-              title = if (chTitle.isNotBlank()) "Ch. $numStr: $chTitle" else "Chapter $numStr",
-              pageCount = 20,
-              releaseDate = "Asura Live",
-              sourceUrl = fullUrl
-            )
+      val numRegex = Regex("""\{[^{}]*"name"\s*:\s*([^,}]+)[^{}]*"title"\s*:\s*"([^"]*)"[^{}]*\}""")
+      for (m in numRegex.findAll(unescaped)) {
+        val rawNum = m.groupValues[1].replace("\"", "").trim()
+        val chNum = rawNum.toFloatOrNull() ?: continue
+        val chTitle = m.groupValues[2].trim()
+        val numStr = formatChapterNum(chNum)
+        val fullUrl = "https://asurascans.com/comics/$seriesSlug/chapter/$numStr"
+        if (!seen.add(fullUrl)) continue
+        chapters.add(
+          ChapterEntity(
+            id = "${manga.id}-ch-$numStr",
+            mangaId = manga.id,
+            chapterNumber = chNum,
+            title = if (chTitle.isNotBlank()) "Ch. $numStr: $chTitle" else "Chapter $numStr",
+            pageCount = 20,
+            releaseDate = "Asura Live",
+            sourceUrl = fullUrl
+          )
+        )
+      }
+    }
+    val scoped = filterAsuraChaptersToSeries(chapters, seriesUrl)
+    return scoped.distinctBy { it.chapterNumber }.sortedBy { it.chapterNumber }
+  }
+
+  private suspend fun fetchAsuraChapterPages(
+    chapterUrl: String,
+    seriesUrl: String? = null,
+    knownCoverUrls: Collection<String> = emptyList(),
+    expectedChapterNumber: Float? = null
+  ): List<String> = fetchAsuraChapterPagesDetailed(
+    chapterUrl = chapterUrl,
+    seriesUrl = seriesUrl,
+    mangaTitle = null,
+    knownCoverUrls = knownCoverUrls,
+    expectedChapterNumber = expectedChapterNumber,
+    forceRefresh = false
+  ).pages
+
+  private suspend fun fetchAsuraChapterPagesDetailed(
+    chapterUrl: String,
+    seriesUrl: String? = null,
+    mangaTitle: String? = null,
+    knownCoverUrls: Collection<String> = emptyList(),
+    expectedChapterNumber: Float? = null,
+    forceRefresh: Boolean = false
+  ): ChapterPagesResult {
+    var targetUrl = AsuraChapterParser.normalizeAsuraChapterUrl(chapterUrl, seriesUrl ?: "")
+      .ifBlank { chapterUrl }
+    val migratedSeriesUrl = AsuraChapterParser.migrateLegacySeriesUrl(seriesUrl ?: deriveSeriesUrl(targetUrl))
+    var isLocked = false
+    var redirectedOffChapter = false
+    var lastHttpStatus: Int? = null
+    var lastFinalUrl: String? = targetUrl
+    var lastErrorNote: String? = null
+
+    fun checkHttpBody(resp: HttpGetResult): List<String> {
+      lastHttpStatus = resp.statusCode ?: lastHttpStatus
+      lastFinalUrl = resp.finalUrl ?: lastFinalUrl
+      if (!resp.errorMessage.isNullOrBlank()) lastErrorNote = resp.errorMessage
+      val html = resp.body
+      val landedOnChapter = resp.finalUrl.isNullOrBlank() || AsuraChapterParser.isChapterPageUrl(resp.finalUrl)
+      if (!landedOnChapter && !resp.challengeDetected) {
+        redirectedOffChapter = true
+        return emptyList()
+      }
+      if (resp.isOk && !html.isNullOrBlank() && landedOnChapter) {
+        val parsed = AsuraChapterParser.parseChapterPagesFromHtml(
+          html = html,
+          knownCoverUrls = knownCoverUrls,
+          expectedChapterNumber = expectedChapterNumber
+        )
+        if (parsed.isNotEmpty()) return parsed
+        if (AsuraChapterParser.detectLockedOrEarlyAccess(html)) isLocked = true
+      }
+      return emptyList()
+    }
+
+    var resp = executeGetDetailed(targetUrl)
+    val directPages = checkHttpBody(resp)
+    if (directPages.isNotEmpty()) {
+      return ChapterPagesResult(
+        pages = directPages,
+        resolvedUrl = resp.finalUrl ?: targetUrl,
+        resolvedSource = OnlineSource.ASURA,
+        httpStatus = resp.statusCode,
+        imageCount = directPages.size
+      )
+    }
+
+    // Self-heal once on 404/410 or off-chapter redirect by refreshing the series chapter list
+    val needsLinkRepair = !isLocked && !resp.challengeDetected && expectedChapterNumber != null &&
+      (resp.statusCode == 404 || resp.statusCode == 410 || redirectedOffChapter)
+    if (needsLinkRepair) {
+      val repairedUrl = resolveUpdatedAsuraChapterUrl(
+        migratedSeriesUrl = migratedSeriesUrl,
+        mangaTitle = mangaTitle,
+        expectedChapterNumber = expectedChapterNumber!!,
+        currentUrl = targetUrl
+      )
+      if (!repairedUrl.isNullOrBlank() && repairedUrl != targetUrl) {
+        targetUrl = repairedUrl
+        redirectedOffChapter = false
+        resp = executeGetDetailed(targetUrl)
+        val healedPages = checkHttpBody(resp)
+        if (healedPages.isNotEmpty()) {
+          return ChapterPagesResult(
+            pages = healedPages,
+            resolvedUrl = resp.finalUrl ?: targetUrl,
+            resolvedSource = OnlineSource.ASURA,
+            httpStatus = resp.statusCode,
+            imageCount = healedPages.size
           )
         }
       }
     }
-    return chapters.distinctBy { it.chapterNumber }.sortedBy { it.chapterNumber }
-  }
 
-  private suspend fun fetchAsuraChapterPages(chapterUrl: String): List<String> {
-    val html = executeGet(chapterUrl)
-    if (!html.isNullOrBlank()) {
-      // Unescape Next.js RSC escaped slashes BEFORE matching storage/media URLs!
-      val normalizedHtml = html.replace("\\/", "/").replace("\\\"", "\"")
-      val pages = linkedSetOf<String>()
-      val mediaRegex = Regex(
-        """https://[^"'\s\\<>]*asuracomic\.net/storage/media/\d+[^"'\s\\<>]*\.(?:webp|jpg|jpeg|png)(?:\?[^"'\s\\<>]*)?""",
-        RegexOption.IGNORE_CASE
+    val scraper = headlessScraper
+    if (scraper != null && !isLocked) {
+      val web = scraper.extractChapterPagesDetailed(
+        url = targetUrl,
+        extractorJs = SourceExtractionScripts.ASURA_CHAPTER_PAGES_EXTRACT_JS,
+        timeoutMs = 20_000L,
+        forceRetry = forceRefresh,
+        captureHtmlFallback = true
       )
-      for (m in mediaRegex.findAll(normalizedHtml)) {
-        val u = m.value
-        if (!u.contains("avatar", true) && !u.contains("logo", true) && !u.contains("thumb", true)) {
-          pages.add(u)
+      lastHttpStatus = web.httpStatus ?: lastHttpStatus
+      val webUrl = web.finalUrl?.takeIf { it.isNotBlank() } ?: targetUrl
+      lastFinalUrl = webUrl
+      val webLandedOnChapter = AsuraChapterParser.isChapterPageUrl(webUrl)
+      if (!web.challengeDetected && !webLandedOnChapter) {
+        redirectedOffChapter = true
+      }
+
+      if (!web.payload.isNullOrBlank()) {
+        val payloadObj = runCatching { JSONObject(web.payload) }.getOrNull()
+        val payloadUrl = payloadObj?.optString("url").orEmpty().ifBlank { webUrl }
+        if (payloadObj?.optBoolean("locked", false) == true) isLocked = true
+        if (AsuraChapterParser.isChapterPageUrl(payloadUrl)) {
+          val filtered = AsuraChapterParser.filterExtractedPages(
+            urls = extractPagesFromJsonPayload(web.payload),
+            knownCoverUrls = knownCoverUrls
+          )
+          if (filtered.isNotEmpty()) {
+            return ChapterPagesResult(
+              pages = filtered,
+              resolvedUrl = payloadUrl,
+              resolvedSource = OnlineSource.ASURA,
+              httpStatus = web.httpStatus,
+              pageTitle = web.pageTitle,
+              imageCount = maxOf(filtered.size, web.imageCount)
+            )
+          }
         }
       }
-      if (pages.isEmpty()) {
-        pages.addAll(extractChapterImgsFromHtml(normalizedHtml, "https://asuracomic.net"))
+
+      if (!web.htmlSnapshot.isNullOrBlank() && webLandedOnChapter) {
+        val fromSnapshot = AsuraChapterParser.parseChapterPagesFromHtml(
+          html = web.htmlSnapshot,
+          knownCoverUrls = knownCoverUrls,
+          expectedChapterNumber = expectedChapterNumber
+        )
+        if (fromSnapshot.isNotEmpty()) {
+          return ChapterPagesResult(
+            pages = fromSnapshot,
+            resolvedUrl = webUrl,
+            resolvedSource = OnlineSource.ASURA,
+            httpStatus = web.httpStatus,
+            pageTitle = web.pageTitle,
+            imageCount = maxOf(fromSnapshot.size, web.imageCount)
+          )
+        }
+        if (AsuraChapterParser.detectLockedOrEarlyAccess(web.htmlSnapshot)) isLocked = true
       }
-      if (pages.isNotEmpty()) return pages.toList()
+
+      val isCooldown = web.rendererCrashed ||
+        web.errorReason?.contains("cooling down", ignoreCase = true) == true
+      val isCloudflare = web.challengeDetected || resp.challengeDetected
+      val isNotFound = web.httpStatus == 404 || web.httpStatus == 410 ||
+        resp.statusCode == 404 || resp.statusCode == 410 || redirectedOffChapter
+      val isParserEmpty = !isCloudflare && !isCooldown && !isNotFound && !web.timedOut &&
+        (web.textLength > 80 || web.imageCount > 0 || (web.httpStatus in 200..299) || resp.isOk)
+
+      val failure = when {
+        isLocked -> ChapterFetchFailure.LOCKED_CHAPTER
+        isCloudflare -> ChapterFetchFailure.CLOUDFLARE_REQUIRED
+        isCooldown -> ChapterFetchFailure.RENDERER_COOLDOWN
+        isNotFound -> ChapterFetchFailure.NOT_FOUND_OR_REDIRECT
+        isParserEmpty -> ChapterFetchFailure.PARSER_EMPTY
+        else -> ChapterFetchFailure.NETWORK_OR_TIMEOUT
+      }
+      val userMsg = when (failure) {
+        ChapterFetchFailure.LOCKED_CHAPTER ->
+          "This chapter appears to be locked or early access on Asura Scans. Open it in the web reader to check release status, or switch to another server."
+        ChapterFetchFailure.CLOUDFLARE_REQUIRED ->
+          "Asura Scans asked for a quick browser verification check before showing this chapter."
+        ChapterFetchFailure.RENDERER_COOLDOWN ->
+          "The built-in browser engine is briefly restarting after a crash. Tap Retry Fetch in a moment."
+        ChapterFetchFailure.NOT_FOUND_OR_REDIRECT ->
+          "This chapter link moved or redirected away from the chapter page. Try refreshing the series chapter list or verifying in the browser popup."
+        ChapterFetchFailure.PARSER_EMPTY ->
+          "The chapter page opened, but no comic panel images could be isolated cleanly. Use Verify & Capture Chapter to grab the pages directly."
+        ChapterFetchFailure.NETWORK_OR_TIMEOUT ->
+          "Asura Scans did not finish loading in time. Check your connection, tap Retry Fetch, or open Verify & Capture Chapter."
+      }
+      val host = SourceDiagnosticsFormatter.extractHost(webUrl) ?: "asurascans.com"
+      val statusTag = lastHttpStatus?.let { "HTTP $it" } ?: if (web.timedOut) "timeout" else "no-status"
+      val reasonPart = web.errorReason?.takeIf { it.isNotBlank() }?.take(60)
+      val detail = listOfNotNull(
+        "ASURA",
+        statusTag,
+        "0/${web.imageCount} imgs",
+        host,
+        reasonPart
+      ).joinToString(" • ")
+
+      return ChapterPagesResult(
+        resolvedUrl = targetUrl,
+        failureKind = failure,
+        userMessage = userMsg,
+        debugDetail = detail,
+        httpStatus = lastHttpStatus,
+        pageTitle = web.pageTitle,
+        imageCount = web.imageCount
+      )
     }
 
-    val scraper = headlessScraper ?: return emptyList()
-    val json = scraper.extractJson(
-      url = chapterUrl,
-      jsScript = AdBlockerEngine.EXTRACT_CHAPTER_IMAGES_JS,
-      minReadyCheckJs = HeadlessWebScraper.CHAPTER_PAGES_READY_JS,
-      timeoutMs = 18_000L
-    ) ?: return emptyList()
-    return extractPagesFromJsonPayload(json)
+    val failure = when {
+      isLocked -> ChapterFetchFailure.LOCKED_CHAPTER
+      resp.challengeDetected -> ChapterFetchFailure.CLOUDFLARE_REQUIRED
+      resp.statusCode == 404 || resp.statusCode == 410 || redirectedOffChapter -> ChapterFetchFailure.NOT_FOUND_OR_REDIRECT
+      resp.isOk -> ChapterFetchFailure.PARSER_EMPTY
+      else -> ChapterFetchFailure.NETWORK_OR_TIMEOUT
+    }
+    val userMsg = when (failure) {
+      ChapterFetchFailure.LOCKED_CHAPTER ->
+        "This chapter appears to be locked or early access on Asura Scans."
+      ChapterFetchFailure.CLOUDFLARE_REQUIRED ->
+        "Asura Scans requires a quick browser verification check."
+      ChapterFetchFailure.NOT_FOUND_OR_REDIRECT ->
+        "This chapter link moved or returned 404 on Asura Scans."
+      ChapterFetchFailure.PARSER_EMPTY ->
+        "The page loaded, but no comic panel images were found in the HTML."
+      ChapterFetchFailure.RENDERER_COOLDOWN,
+      ChapterFetchFailure.NETWORK_OR_TIMEOUT ->
+        "Could not reach Asura Scans right now. Tap Retry Fetch or switch servers."
+    }
+    val host = SourceDiagnosticsFormatter.extractHost(lastFinalUrl) ?: "asurascans.com"
+    val statusTag = lastHttpStatus?.let { "HTTP $it" } ?: (lastErrorNote?.take(40) ?: "network")
+    return ChapterPagesResult(
+      resolvedUrl = targetUrl,
+      failureKind = failure,
+      userMessage = userMsg,
+      debugDetail = "ASURA • $statusTag • $host",
+      httpStatus = lastHttpStatus
+    )
+  }
+
+  private suspend fun resolveUpdatedAsuraChapterUrl(
+    migratedSeriesUrl: String,
+    mangaTitle: String?,
+    expectedChapterNumber: Float,
+    currentUrl: String
+  ): String? {
+    fun pickMatch(chapters: List<ChapterEntity>): String? {
+      val hit = chapters.minByOrNull { abs(it.chapterNumber - expectedChapterNumber) } ?: return null
+      if (abs(hit.chapterNumber - expectedChapterNumber) > 0.2f) return null
+      return hit.sourceUrl?.takeIf { it.isNotBlank() && AsuraChapterParser.isChapterPageUrl(it) }
+    }
+
+    if (migratedSeriesUrl.isNotBlank()) {
+      val probe = MangaEntity(
+        id = "asura-probe",
+        title = mangaTitle ?: "",
+        altTitle = "",
+        author = "Asura Scans",
+        artist = "Asura Scans",
+        coverDrawableName = "cover_shadow_hunter",
+        sourceName = "ASURA",
+        sourceUrl = migratedSeriesUrl,
+        synopsis = "",
+        genres = "",
+        status = "Ongoing",
+        rating = 0f,
+        views = ""
+      )
+      val directChapters = withTimeoutOrNull(8_000L) {
+        runCatching { fetchAsuraChapters(probe) }.getOrDefault(emptyList())
+      } ?: emptyList()
+      pickMatch(directChapters)?.takeIf { it != currentUrl }?.let { return it }
+    }
+
+    if (!mangaTitle.isNullOrBlank()) {
+      val searchHits = withTimeoutOrNull(8_000L) {
+        runCatching { fetchAsuraCatalog(1, mangaTitle, allowHeadless = false) }.getOrDefault(emptyList())
+      } ?: emptyList()
+      val bestSeries = searchHits.maxByOrNull { scoreSearchMatch(it, mangaTitle) }
+        ?.takeIf { scoreSearchMatch(it, mangaTitle) >= 300 }
+      if (bestSeries != null) {
+        val chapters = withTimeoutOrNull(8_000L) {
+          runCatching { fetchAsuraChapters(bestSeries) }.getOrDefault(emptyList())
+        } ?: emptyList()
+        pickMatch(chapters)?.takeIf { it != currentUrl }?.let { return it }
+      }
+    }
+    return null
   }
 
   // =========================================================================
@@ -2719,21 +3245,26 @@ class OnlineMangaService(appContext: Context? = null) {
    */
   private fun extractBestImgUrlFromTag(imgTag: String, baseOrigin: String): String? {
     val prioritizedAttrs = listOf("data-src", "data-lazy-src", "data-original", "data-cfsrc", "srcset", "data-srcset", "src")
+    var squareFallback: String? = null
     for (attr in prioritizedAttrs) {
       val match = Regex("""\b$attr=["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(imgTag) ?: continue
       val rawVal = match.groupValues[1].trim()
       val candidate = if (attr.contains("srcset", true)) {
-        rawVal.split(",").firstOrNull()?.trim()?.split(" ")?.firstOrNull() ?: ""
+        pickBestSrcsetUrl(rawVal).orEmpty()
       } else {
         rawVal
       }
       if (candidate.isBlank() || candidate.startsWith("data:", true)) continue
       val normalized = normalizeUrl(candidate, baseOrigin)
       if (!isUiOrJunkImage(normalized)) {
+        if (isSquareDimensionThumb(normalized)) {
+          if (squareFallback == null) squareFallback = normalized
+          continue
+        }
         return normalized
       }
     }
-    return null
+    return squareFallback
   }
 
   private fun extractFirstImageUrl(htmlSnippet: String, baseOrigin: String): String? {
@@ -3018,6 +3549,8 @@ class OnlineMangaService(appContext: Context? = null) {
 
     private val BOILERPLATE_ALT_PARTS = setOf(
       "asuracomic live",
+      "asura scans live",
+      "asura scans",
       "korean manhwa",
       "mangamelon live",
       "mangapill live",
@@ -3033,6 +3566,7 @@ class OnlineMangaService(appContext: Context? = null) {
       return lower.isBlank() ||
         lower in BOILERPLATE_ALT_PARTS ||
         lower.startsWith("asuracomic live") ||
+        lower.startsWith("asura scans") ||
         lower.startsWith("mangamelon live") ||
         lower.startsWith("mangadex live") ||
         lower.startsWith("live from ") ||
@@ -3238,6 +3772,29 @@ class OnlineMangaService(appContext: Context? = null) {
 
     fun matchesSearchQuery(manga: MangaEntity, query: String): Boolean {
       return scoreSearchMatch(manga, query) >= 180
+    }
+
+    private val squareThumbRegex = Regex("""-(\d+)x\1(?=\.[a-z0-9]+(?:$|[?#]))""", RegexOption.IGNORE_CASE)
+    private val srcsetDescriptorRegex = Regex("""^(\d+(?:\.\d+)?)(w|x)$""", RegexOption.IGNORE_CASE)
+
+    internal fun isSquareDimensionThumb(url: String): Boolean = squareThumbRegex.containsMatchIn(url)
+
+    internal fun pickBestSrcsetUrl(srcset: String): String? {
+      if (srcset.isBlank()) return null
+      val candidates = srcset.split(",").mapNotNull { rawEntry ->
+        val tokens = rawEntry.trim().split(Regex("\\s+"))
+        val url = tokens.firstOrNull()?.trim().orEmpty()
+        if (url.isBlank() || url.startsWith("data:", ignoreCase = true)) return@mapNotNull null
+        val descriptor = tokens.getOrNull(1)?.trim().orEmpty()
+        val score = srcsetDescriptorRegex.matchEntire(descriptor)?.let { m ->
+          val value = m.groupValues[1].toFloatOrNull() ?: 100f
+          if (m.groupValues[2].equals("x", ignoreCase = true)) value * 1000f else value
+        } ?: 100f
+        url to score
+      }
+      if (candidates.isEmpty()) return null
+      val pool = candidates.filterNot { isSquareDimensionThumb(it.first) }.ifEmpty { candidates }
+      return pool.maxByOrNull { it.second }?.first
     }
 
     fun deriveSeriesUrl(rawUrl: String): String {
