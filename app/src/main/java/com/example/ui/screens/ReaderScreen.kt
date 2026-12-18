@@ -173,6 +173,8 @@ fun ReaderScreen(
   val activeChapterVerifyRequest by viewModel.activeChapterVerifyRequest.collectAsStateWithLifecycle()
   val readerStatusMessage by viewModel.readerStatusMessage.collectAsStateWithLifecycle()
   val isSwitchingServer by viewModel.isSwitchingServer.collectAsStateWithLifecycle()
+  val isRefreshingChapterLinks by viewModel.isRefreshingChapterLinks.collectAsStateWithLifecycle()
+  val pageRefreshGeneration by viewModel.pageRefreshGeneration.collectAsStateWithLifecycle()
   val voiceState by viewModel.voiceReaderState.collectAsStateWithLifecycle()
 
   var showControls by remember { mutableStateOf(true) }
@@ -566,6 +568,11 @@ fun ReaderScreen(
           textColor = textColor,
           isTranslationActive = isTranslationActive,
           targetLang = targetLang,
+          isRefreshingChapterLinks = isRefreshingChapterLinks,
+          pageRefreshGeneration = pageRefreshGeneration,
+          onRequestChapterRefresh = { failedUrl -> viewModel.refreshChapterLinksIfNeeded(triggerUrl = failedUrl, manual = false) },
+          onManualRefreshLinks = { viewModel.refreshChapterLinksIfNeeded(manual = true) },
+          onLocalPageCorrupt = { localUrl -> viewModel.handleCorruptLocalPage(localUrl) },
           onTapCenter = { showControls = !showControls },
           onRestoreComplete = { restored -> viewModel.onReaderRestoreComplete(restored) },
           onPageVisible = { page -> viewModel.updateReaderPage(page) },
@@ -589,6 +596,11 @@ fun ReaderScreen(
             isTranslationActive = isTranslationActive,
             targetLang = targetLang,
             textColor = textColor,
+            isRefreshingChapterLinks = isRefreshingChapterLinks,
+            pageRefreshGeneration = pageRefreshGeneration,
+            onRequestChapterRefresh = { failedUrl -> viewModel.refreshChapterLinksIfNeeded(triggerUrl = failedUrl, manual = false) },
+            onManualRefreshLinks = { viewModel.refreshChapterLinksIfNeeded(manual = true) },
+            onLocalPageCorrupt = { localUrl -> viewModel.handleCorruptLocalPage(localUrl) },
             onTapCenter = { showControls = !showControls },
             onRestoreComplete = { restored -> viewModel.onReaderRestoreComplete(restored) },
             onPageChanged = { page -> viewModel.updateReaderPage(page + 1) },
@@ -614,6 +626,11 @@ fun ReaderScreen(
             isTranslationActive = isTranslationActive,
             targetLang = targetLang,
             textColor = textColor,
+            isRefreshingChapterLinks = isRefreshingChapterLinks,
+            pageRefreshGeneration = pageRefreshGeneration,
+            onRequestChapterRefresh = { failedUrl -> viewModel.refreshChapterLinksIfNeeded(triggerUrl = failedUrl, manual = false) },
+            onManualRefreshLinks = { viewModel.refreshChapterLinksIfNeeded(manual = true) },
+            onLocalPageCorrupt = { localUrl -> viewModel.handleCorruptLocalPage(localUrl) },
             onTapCenter = { showControls = !showControls },
             onRestoreComplete = { restored -> viewModel.onReaderRestoreComplete(restored) },
             onPageChanged = { page -> viewModel.updateReaderPage(page + 1) },
@@ -921,6 +938,11 @@ private fun WebtoonContinuousReader(
   textColor: Color,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
+  isRefreshingChapterLinks: Boolean,
+  pageRefreshGeneration: Int,
+  onRequestChapterRefresh: (String) -> Unit,
+  onManualRefreshLinks: () -> Unit,
+  onLocalPageCorrupt: (String) -> Unit,
   onTapCenter: () -> Unit,
   onRestoreComplete: (Int) -> Unit,
   onPageVisible: (Int) -> Unit,
@@ -1040,7 +1062,10 @@ private fun WebtoonContinuousReader(
 
     // Streamed Live Web Comic Pages OR Local Offline Panels (page p -> index p)
     if (pageUrls.isNotEmpty()) {
-      items(pageUrls.size) { pageIndex ->
+      items(
+        count = pageUrls.size,
+        key = { idx -> "${pageUrls[idx]}#$idx" }
+      ) { pageIndex ->
         val pageNum = pageIndex + 1
         LiveWebComicPageItem(
           imageUrl = pageUrls[pageIndex],
@@ -1050,7 +1075,12 @@ private fun WebtoonContinuousReader(
           manga = manga,
           chapter = chapter,
           isTranslationActive = isTranslationActive,
-          targetLang = targetLang
+          targetLang = targetLang,
+          isRefreshingChapterLinks = isRefreshingChapterLinks,
+          refreshGeneration = pageRefreshGeneration,
+          onRequestChapterRefresh = onRequestChapterRefresh,
+          onManualRefreshLinks = onManualRefreshLinks,
+          onLocalPageCorrupt = onLocalPageCorrupt
         )
       }
     } else {
@@ -1131,6 +1161,11 @@ private fun HorizontalPagerReader(
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
   textColor: Color,
+  isRefreshingChapterLinks: Boolean,
+  pageRefreshGeneration: Int,
+  onRequestChapterRefresh: (String) -> Unit,
+  onManualRefreshLinks: () -> Unit,
+  onLocalPageCorrupt: (String) -> Unit,
   onTapCenter: () -> Unit,
   onRestoreComplete: (Int) -> Unit,
   onPageChanged: (Int) -> Unit,
@@ -1148,6 +1183,7 @@ private fun HorizontalPagerReader(
   var hasRestored by remember(restoreKey) { mutableStateOf(false) }
   var isProgrammaticSeeking by remember(restoreKey) { mutableStateOf(false) }
   var lastHandledSeekToken by remember(restoreKey) { mutableStateOf(-1L) }
+  var erroredPages by remember(restoreKey) { mutableStateOf<Set<Int>>(emptySet()) }
 
   // Restore saved page once pages are ready
   LaunchedEffect(restoreKey, arePagesReady, safeCount) {
@@ -1220,7 +1256,15 @@ private fun HorizontalPagerReader(
             manga = manga,
             chapter = chapter,
             isTranslationActive = isTranslationActive,
-            targetLang = targetLang
+            targetLang = targetLang,
+            isRefreshingChapterLinks = isRefreshingChapterLinks,
+            refreshGeneration = pageRefreshGeneration,
+            onRequestChapterRefresh = onRequestChapterRefresh,
+            onManualRefreshLinks = onManualRefreshLinks,
+            onLocalPageCorrupt = onLocalPageCorrupt,
+            onErrorStateChanged = { isErrored ->
+              erroredPages = if (isErrored) erroredPages + pageIndex else erroredPages - pageIndex
+            }
           )
         } else {
           MangaPanelItem(
@@ -1236,60 +1280,62 @@ private fun HorizontalPagerReader(
       }
     }
 
-    // Tap Gesture Zones: Left 25% (flip prev / prev ch), Center 50% (HUD), Right 25% (flip next / next ch)
-    Row(modifier = Modifier.fillMaxSize()) {
-      Box(
-        modifier = Modifier
-          .weight(0.25f)
-          .fillMaxHeight()
-          .pointerInput(reverseLayout, safeCount) {
-            detectTapGestures(
-              onTap = {
-                coroutineScope.launch {
-                  val target = if (!reverseLayout) pagerState.currentPage - 1 else pagerState.currentPage + 1
-                  if (target in 0 until safeCount) {
-                    pagerState.animateScrollToPage(target)
-                  } else if (!reverseLayout && target < 0) {
-                    onBoundaryPrevChapter()
-                  } else if (reverseLayout && target >= safeCount) {
-                    onBoundaryNextChapter()
+    // Tap Gesture Zones: pause overlay when current page shows Retry/Refresh buttons so taps reach them
+    if (pagerState.currentPage !in erroredPages) {
+      Row(modifier = Modifier.fillMaxSize()) {
+        Box(
+          modifier = Modifier
+            .weight(0.25f)
+            .fillMaxHeight()
+            .pointerInput(reverseLayout, safeCount) {
+              detectTapGestures(
+                onTap = {
+                  coroutineScope.launch {
+                    val target = if (!reverseLayout) pagerState.currentPage - 1 else pagerState.currentPage + 1
+                    if (target in 0 until safeCount) {
+                      pagerState.animateScrollToPage(target)
+                    } else if (!reverseLayout && target < 0) {
+                      onBoundaryPrevChapter()
+                    } else if (reverseLayout && target >= safeCount) {
+                      onBoundaryNextChapter()
+                    }
                   }
                 }
-              }
-            )
-          }
-      )
+              )
+            }
+        )
 
-      Box(
-        modifier = Modifier
-          .weight(0.5f)
-          .fillMaxHeight()
-          .pointerInput(Unit) {
-            detectTapGestures(onTap = { onTapCenter() })
-          }
-      )
+        Box(
+          modifier = Modifier
+            .weight(0.5f)
+            .fillMaxHeight()
+            .pointerInput(Unit) {
+              detectTapGestures(onTap = { onTapCenter() })
+            }
+        )
 
-      Box(
-        modifier = Modifier
-          .weight(0.25f)
-          .fillMaxHeight()
-          .pointerInput(reverseLayout, safeCount) {
-            detectTapGestures(
-              onTap = {
-                coroutineScope.launch {
-                  val target = if (!reverseLayout) pagerState.currentPage + 1 else pagerState.currentPage - 1
-                  if (target in 0 until safeCount) {
-                    pagerState.animateScrollToPage(target)
-                  } else if (!reverseLayout && target >= safeCount) {
-                    onBoundaryNextChapter()
-                  } else if (reverseLayout && target < 0) {
-                    onBoundaryPrevChapter()
+        Box(
+          modifier = Modifier
+            .weight(0.25f)
+            .fillMaxHeight()
+            .pointerInput(reverseLayout, safeCount) {
+              detectTapGestures(
+                onTap = {
+                  coroutineScope.launch {
+                    val target = if (!reverseLayout) pagerState.currentPage + 1 else pagerState.currentPage - 1
+                    if (target in 0 until safeCount) {
+                      pagerState.animateScrollToPage(target)
+                    } else if (!reverseLayout && target >= safeCount) {
+                      onBoundaryNextChapter()
+                    } else if (reverseLayout && target < 0) {
+                      onBoundaryPrevChapter()
+                    }
                   }
                 }
-              }
-            )
-          }
-      )
+              )
+            }
+        )
+      }
     }
   }
 }

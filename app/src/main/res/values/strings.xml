@@ -53,4 +53,14 @@
     <string name="backup_restore_cancel">Cancel</string>
     <string name="backup_restore_confirm">Restore</string>
     <string name="backup_restore_confirm_replace">Replace &amp; restore</string>
+    <string name="reader_page_loading">Loading page %1$d of %2$d…</string>
+    <string name="reader_page_retrying">Retrying page %1$d (%2$d/%3$d)…</string>
+    <string name="reader_page_refreshing_links">Refreshing chapter links…</string>
+    <string name="reader_page_repairing_offline">Repairing saved page…</string>
+    <string name="reader_page_error_title">Page %1$d couldn\'t load</string>
+    <string name="reader_page_error_hint">Check your connection or refresh chapter links.</string>
+    <string name="reader_page_retry">Retry</string>
+    <string name="reader_page_refresh_links">Refresh links</string>
+    <string name="reader_page_retry_cd">Retry loading page %1$d</string>
+    <string name="reader_page_refresh_links_cd">Refresh chapter page links</string>
 </resources>

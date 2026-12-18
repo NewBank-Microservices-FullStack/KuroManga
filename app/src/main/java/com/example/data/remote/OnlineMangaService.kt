@@ -450,7 +450,8 @@ class OnlineMangaService(appContext: Context? = null) {
     chapter: ChapterEntity,
     manga: MangaEntity? = null,
     forceRefresh: Boolean = false,
-    knownCoverUrls: Collection<String> = emptyList()
+    knownCoverUrls: Collection<String> = emptyList(),
+    preferDataSaver: Boolean = false
   ): ChapterPagesResult = withContext(Dispatchers.IO) {
     val combinedCovers = if (manga?.coverUrl.isNullOrBlank()) {
       knownCoverUrls
@@ -479,7 +480,7 @@ class OnlineMangaService(appContext: Context? = null) {
       when {
         url.startsWith("mangadex://chapter/") -> {
           val chId = url.removePrefix("mangadex://chapter/")
-          val pages = fetchMangaDexChapterPages(chId)
+          val pages = fetchMangaDexChapterPages(chId, preferDataSaver = preferDataSaver)
           if (pages.isNotEmpty()) {
             ChapterPagesResult(pages = pages, resolvedUrl = url, resolvedSource = OnlineSource.MANGADEX)
           } else {
@@ -1488,7 +1489,10 @@ class OnlineMangaService(appContext: Context? = null) {
     return chapters.sortedBy { it.chapterNumber }
   }
 
-  private suspend fun fetchMangaDexChapterPages(chapterId: String): List<String> {
+  private suspend fun fetchMangaDexChapterPages(
+    chapterId: String,
+    preferDataSaver: Boolean = false
+  ): List<String> {
     return try {
       val atHomeUrl = "https://api.mangadex.org/at-home/server/$chapterId"
       val body = executeGet(atHomeUrl, accept = "application/json", useMangaDexClient = true)
@@ -1498,21 +1502,15 @@ class OnlineMangaService(appContext: Context? = null) {
       val baseUrl = root.optString("baseUrl")
       val chObj = root.optJSONObject("chapter") ?: return emptyList()
       val hash = chObj.optString("hash")
-      val dataSaver = chObj.optJSONArray("dataSaver")
-      val data = chObj.optJSONArray("data")
-
-      val filesArr = if (data != null && data.length() > 0) data else dataSaver
-      val folder = if (data != null && data.length() > 0) "data" else "data-saver"
-      if (baseUrl.isBlank() || hash.isBlank() || filesArr == null) return emptyList()
-
-      val urls = mutableListOf<String>()
-      for (i in 0 until filesArr.length()) {
-        val file = filesArr.optString(i)
-        if (file.isNotBlank()) {
-          urls.add("$baseUrl/$folder/$hash/$file")
-        }
-      }
-      urls
+      val dataFiles = ImageRequestSupport.jsonArrayToStrings(chObj.optJSONArray("data"))
+      val dataSaverFiles = ImageRequestSupport.jsonArrayToStrings(chObj.optJSONArray("dataSaver"))
+      ImageRequestSupport.buildMangaDexAtHomePageUrls(
+        baseUrl = baseUrl,
+        hash = hash,
+        dataFiles = dataFiles,
+        dataSaverFiles = dataSaverFiles,
+        preferDataSaver = preferDataSaver
+      )
     } catch (e: Exception) {
       Log.w(TAG, "MangaDex pages error: ${e.message}")
       emptyList()
