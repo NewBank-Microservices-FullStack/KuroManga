@@ -39,7 +39,6 @@ import com.example.data.remote.ChapterFetchFailure
 import com.example.data.remote.ChapterPagesResult
 import com.example.data.remote.ChapterVerifyRequest
 import com.example.data.remote.HeadlessWebScraper
-import com.example.data.remote.ImageRequestSupport
 import com.example.data.remote.KuroHttpClient
 import com.example.data.remote.OnlineMangaService
 import com.example.data.remote.SourceDiagnostic
@@ -198,17 +197,6 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   private val _isSwitchingServer = MutableStateFlow(false)
   val isSwitchingServer: StateFlow<Boolean> = _isSwitchingServer.asStateFlow()
-
-  private val _isRefreshingChapterLinks = MutableStateFlow(false)
-  val isRefreshingChapterLinks: StateFlow<Boolean> = _isRefreshingChapterLinks.asStateFlow()
-
-  private val _pageRefreshGeneration = MutableStateFlow(0)
-  val pageRefreshGeneration: StateFlow<Int> = _pageRefreshGeneration.asStateFlow()
-
-  private var chapterLinkRefreshInFlightId: String? = null
-  private val lastChapterLinkRefreshAtMs = mutableMapOf<String, Long>()
-  private val chapterRefreshAttempts = mutableMapOf<String, Int>()
-  private val corruptLocalRepairInFlight = mutableSetOf<String>()
 
   private val _liveResultIds = MutableStateFlow<Set<String>>(emptySet())
   private val _lastFetchedQuery = MutableStateFlow("")
@@ -615,11 +603,6 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
               _liveResultIds.update { it + incomingIds }
               _currentCatalogPage.value = targetPage
               _lastFetchedQuery.value = querySnapshot
-              if (querySnapshot.isBlank() &&
-                (update.source == OnlineSource.ASURA || update.source == OnlineSource.MANGAMELON)
-              ) {
-                maybeRefreshLeaderboardFromCatalog(update.mangas)
-              }
             }
             _catalogStatusMessage.value = buildLiveStatusSummary(
               targetSources = targetSources,
@@ -714,24 +697,8 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     return if (issues.isEmpty()) base else "$base • ${issues.joinToString(", ")}"
   }
 
-  private fun maybeRefreshLeaderboardFromCatalog(incoming: List<MangaEntity>) {
-    if (incoming.isEmpty()) return
-    val current = _leaderboardMangas.value
-    val hasPrimary = current.any {
-      it.sourceName.equals("ASURA", true) || it.sourceName.equals("MANGAMELON", true)
-    }
-    if (current.size < 6 || !hasPrimary) {
-      val combined = (current + incoming)
-        .distinctBy { it.id }
-        .sortedWith(
-          compareByDescending<MangaEntity> { OnlineMangaService.sourcePriority(it.sourceName) }
-            .thenByDescending { it.rating }
-        )
-        .take(10)
-      if (combined.isNotEmpty()) {
-        _leaderboardMangas.value = combined
-      }
-    }
+  private fun maybeRefreshLeaderboardFromCatalog(@Suppress("UNUSED_PARAMETER") incoming: List<MangaEntity>) {
+    // Intentionally left blank: never populate Top Ranked from unranked catalog results.
   }
 
   fun openDiagnosticsSheet() {
@@ -918,16 +885,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
     leaderboardFetchJob = viewModelScope.launch {
       _isLoadingLeaderboard.value = true
       val live = runCatching { repository.fetchLeaderboard(period, allowHeadless = allowHeadless) }.getOrDefault(emptyList())
-      if (live.isNotEmpty()) {
-        _leaderboardMangas.value = live
-      } else if (_leaderboardMangas.value.isEmpty()) {
-        _leaderboardMangas.value = allMangas.value
-          .sortedWith(
-            compareByDescending<MangaEntity> { OnlineMangaService.sourcePriority(it.sourceName) }
-              .thenByDescending { it.rating }
-          )
-          .take(10)
-      }
+      _leaderboardMangas.value = live
       _isLoadingLeaderboard.value = false
     }
   }
@@ -1182,105 +1140,6 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
       )
       applyChapterPagesResult(result, sourceLabel, expectedSource)
       _isLoadingPages.value = false
-    }
-  }
-
-  /**
-   * Coordinated chapter-link refresh used when individual pages fail after auto-retries.
-   * Throttles automatic requests per chapter so many failing pages trigger only one source refresh.
-   */
-  fun refreshChapterLinksIfNeeded(
-    triggerUrl: String? = null,
-    manual: Boolean = false
-  ) {
-    val chapter = currentReaderChapter.value ?: return
-    val ownerManga = selectedManga.value
-    val chapterId = chapter.id
-    val now = System.currentTimeMillis()
-    val lastRefresh = lastChapterLinkRefreshAtMs[chapterId] ?: 0L
-    val cooldownMs = 15_000L
-
-    if (chapterLinkRefreshInFlightId == chapterId) return
-    if (!manual && (now - lastRefresh) < cooldownMs) return
-
-    chapterLinkRefreshInFlightId = chapterId
-    lastChapterLinkRefreshAtMs[chapterId] = now
-    val priorAttempts = chapterRefreshAttempts[chapterId] ?: 0
-    chapterRefreshAttempts[chapterId] = priorAttempts + 1
-
-    val isMangaDex = ownerManga?.sourceName.equals("MANGADEX", ignoreCase = true) ||
-      chapter.sourceUrl?.startsWith("mangadex://") == true ||
-      ImageRequestSupport.isMangaDexAtHomeUrl(triggerUrl)
-    val preferDataSaver = isMangaDex && (priorAttempts >= 1 || !manual)
-
-    viewModelScope.launch {
-      _isRefreshingChapterLinks.value = true
-      if (manual) {
-        HeadlessWebScraper.clearAllCooldowns()
-      }
-      try {
-        repository.invalidateChapterPageCache(chapterId)
-        val result = repository.loadChapterPagesDetailed(
-          chapter = chapter,
-          manga = ownerManga,
-          forceRefresh = true,
-          preferDataSaver = preferDataSaver,
-          skipOfflineFiles = true
-        )
-        if (result.isSuccess && _selectedChapterId.value == chapterId) {
-          _activeChapterPages.value = result.pages
-          if (!result.resolvedUrl.isNullOrBlank()) {
-            _readerResolvedChapterUrl.value = result.resolvedUrl
-          }
-          clearReaderErrorState()
-          _pageRefreshGeneration.update { it + 1 }
-          _readerStatusMessage.value = if (preferDataSaver && isMangaDex) {
-            "Refreshed chapter links (data-saver)"
-          } else {
-            "Refreshed chapter links"
-          }
-        } else if (manual && _selectedChapterId.value == chapterId) {
-          _readerStatusMessage.value = result.userMessage ?: "Could not refresh chapter links right now."
-        }
-      } finally {
-        if (chapterLinkRefreshInFlightId == chapterId) {
-          chapterLinkRefreshInFlightId = null
-        }
-        _isRefreshingChapterLinks.value = false
-      }
-    }
-  }
-
-  /**
-   * Self-heals a corrupt offline page file by deleting only that file inside the chapter's
-   * offline folder and switching back to freshly fetched online streaming URLs.
-   */
-  fun handleCorruptLocalPage(localFileUrl: String) {
-    val chapter = currentReaderChapter.value ?: return
-    val ownerManga = selectedManga.value
-    val repairKey = "${chapter.id}:$localFileUrl"
-    if (!corruptLocalRepairInFlight.add(repairKey)) return
-
-    viewModelScope.launch {
-      _isRefreshingChapterLinks.value = true
-      try {
-        val result = repository.repairCorruptLocalPage(
-          chapter = chapter,
-          manga = ownerManga,
-          localFileUrl = localFileUrl
-        )
-        if (result.isSuccess && _selectedChapterId.value == chapter.id) {
-          _activeChapterPages.value = result.pages
-          clearReaderErrorState()
-          _pageRefreshGeneration.update { it + 1 }
-          _readerStatusMessage.value = "Repaired offline page — streaming online"
-        } else if (_selectedChapterId.value == chapter.id) {
-          _readerStatusMessage.value = "Saved page was unreadable. Tap Refresh links to stream online."
-        }
-      } finally {
-        corruptLocalRepairInFlight.remove(repairKey)
-        _isRefreshingChapterLinks.value = false
-      }
     }
   }
 

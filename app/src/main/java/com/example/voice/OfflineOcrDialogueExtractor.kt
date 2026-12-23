@@ -199,6 +199,7 @@ class OfflineOcrDialogueExtractor(context: Context) {
       "ASURA" -> "https://asurascans.com/"
       "MANGAMELON" -> "https://mangamelon.com/"
       "WEEBCENTRAL" -> "https://weebcentral.com/"
+      "ANIMEPLANET" -> "https://www.anime-planet.com/"
       "MANGAPILL" -> "https://mangapill.com/"
       "MANGADEX" -> "https://mangadex.org/"
       else -> {

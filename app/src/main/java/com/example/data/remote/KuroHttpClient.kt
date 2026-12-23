@@ -123,10 +123,9 @@ object KuroHttpClient {
 
   private val headerInterceptor = Interceptor { chain ->
     val original = chain.request()
-    val omitReferer = original.header(ImageRequestSupport.HEADER_OMIT_REFERER) == "1"
+    val host = original.url.host.lowercase()
 
     val builder = original.newBuilder()
-      .removeHeader(ImageRequestSupport.HEADER_OMIT_REFERER)
       .header("User-Agent", resolvedBrowserUserAgent)
       .header("Accept-Language", "en-US,en;q=0.9")
 
@@ -137,61 +136,22 @@ object KuroHttpClient {
       )
     }
 
-    if (omitReferer) {
-      builder.removeHeader("Referer")
-    } else if (original.header("Referer") == null) {
-      val referer = ImageRequestSupport.resolveRefererForImageUrl(original.url.toString())
-      if (!referer.isNullOrBlank()) {
-        builder.header("Referer", referer)
+    if (original.header("Referer") == null && !host.startsWith("api.mangadex.org")) {
+      val referer = when {
+        host.contains("asurascans") -> "https://asurascans.com/"
+        host.contains("asuracomic") -> "https://asuracomic.net/"
+        host.contains("mangamelon") -> "https://mangamelon.com/"
+        host.contains("mangadex") -> "https://mangadex.org/"
+        host.contains("anime-planet") -> "https://www.anime-planet.com/"
+        host.contains("mangapill") || host.contains("readdetectiveconan") -> "https://mangapill.com/"
+        host.contains("weebcentral") || host.contains("lowee.us") || host.contains("lastation.us") || host.contains("planeptune.us") -> "https://weebcentral.com/"
+        host.contains("flamecomics") -> "https://flamecomics.xyz/"
+        else -> "${original.url.scheme}://${original.url.host}/"
       }
+      builder.header("Referer", referer)
     }
 
     chain.proceed(builder.build())
-  }
-
-  /**
-   * Bounded transient retry interceptor for idempotent GET requests (429 / 5xx / timeout / reset).
-   * Respects Retry-After headers when present and caps backoff so UI stays responsive.
-   */
-  private val transientRetryInterceptor = Interceptor { chain ->
-    val request = chain.request()
-    if (!request.method.equals("GET", ignoreCase = true)) {
-      return@Interceptor chain.proceed(request)
-    }
-
-    val maxRetries = 2
-    var attempt = 0
-    while (attempt <= maxRetries) {
-      try {
-        val response = chain.proceed(request)
-        if (!ImageRequestSupport.isRetryableHttpCode(response.code) || attempt >= maxRetries) {
-          return@Interceptor response
-        }
-        val waitMs = ImageRequestSupport.parseRetryAfterMs(response.header("Retry-After"))
-          ?: (350L * (attempt + 1))
-        response.close()
-        attempt++
-        try {
-          Thread.sleep(waitMs)
-        } catch (_: InterruptedException) {
-          Thread.currentThread().interrupt()
-          throw java.io.InterruptedIOException("Retry interrupted")
-        }
-      } catch (e: java.io.IOException) {
-        val isCancel = e.message?.contains("Canceled", ignoreCase = true) == true
-        if (isCancel || attempt >= maxRetries || (e is java.io.InterruptedIOException && e.message == "Retry interrupted")) {
-          throw e
-        }
-        attempt++
-        try {
-          Thread.sleep(350L * attempt)
-        } catch (_: InterruptedException) {
-          Thread.currentThread().interrupt()
-          throw e
-        }
-      }
-    }
-    chain.proceed(request)
   }
 
   private val mangaDexHeaderInterceptor = Interceptor { chain ->
@@ -210,7 +170,6 @@ object KuroHttpClient {
       .connectionPool(sharedConnectionPool)
       .cookieJar(webViewCookieJar)
       .addInterceptor(headerInterceptor)
-      .addInterceptor(transientRetryInterceptor)
       .connectTimeout(12, TimeUnit.SECONDS)
       .readTimeout(20, TimeUnit.SECONDS)
       .followRedirects(true)
@@ -227,7 +186,6 @@ object KuroHttpClient {
       .connectionPool(sharedConnectionPool)
       .cookieJar(CookieJar.NO_COOKIES)
       .addInterceptor(mangaDexHeaderInterceptor)
-      .addInterceptor(transientRetryInterceptor)
       .connectTimeout(8, TimeUnit.SECONDS)
       .readTimeout(12, TimeUnit.SECONDS)
       .followRedirects(true)
@@ -254,6 +212,7 @@ object KuroHttpClient {
             .maxSizeBytes(120L * 1024 * 1024)
             .build()
         }
+        .crossfade(true)
         .build()
         .also { imageLoaderInstance = it }
     }

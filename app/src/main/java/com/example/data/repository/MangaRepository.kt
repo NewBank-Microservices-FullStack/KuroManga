@@ -17,10 +17,8 @@ import com.example.data.model.OnlineSource
 import com.example.data.remote.AsuraChapterParser
 import com.example.data.remote.CatalogFetchResult
 import com.example.data.remote.ChapterPagesResult
-import com.example.data.remote.ImageRequestSupport
 import com.example.data.remote.KuroHttpClient
 import com.example.data.remote.OnlineMangaService
-import com.example.data.remote.RefererMode
 import com.example.data.remote.SourceCatalogUpdate
 import com.example.data.remote.SourceParsers
 import kotlinx.coroutines.CoroutineScope
@@ -53,34 +51,6 @@ class MangaRepository(
 
   @Volatile
   private var asuraCacheResetChecked = false
-
-  private val pageCacheTimestampsMemory = java.util.concurrent.ConcurrentHashMap<String, Long>()
-  private val pageCachePrefs by lazy {
-    appContextRef?.getSharedPreferences("kuro_page_cache_timestamps", Context.MODE_PRIVATE)
-  }
-
-  private fun getPageCacheTimestamp(chapterId: String): Long {
-    pageCacheTimestampsMemory[chapterId]?.let { return it }
-    val persisted = pageCachePrefs?.getLong(chapterId, 0L) ?: 0L
-    if (persisted > 0L) {
-      pageCacheTimestampsMemory[chapterId] = persisted
-    }
-    return persisted
-  }
-
-  private fun recordPageCacheTimestamp(chapterId: String, timestampMs: Long) {
-    pageCacheTimestampsMemory[chapterId] = timestampMs
-    pageCachePrefs?.edit()?.putLong(chapterId, timestampMs)?.apply()
-  }
-
-  private fun clearPageCacheTimestamp(chapterId: String) {
-    pageCacheTimestampsMemory.remove(chapterId)
-    pageCachePrefs?.edit()?.remove(chapterId)?.apply()
-  }
-
-  suspend fun invalidateChapterPageCache(chapterId: String) = withContext(Dispatchers.IO) {
-    clearPageCacheTimestamp(chapterId)
-  }
 
   private val _syncState = MutableStateFlow(SyncStatus.IDLE)
   val syncState: StateFlow<SyncStatus> = _syncState.asStateFlow()
@@ -413,34 +383,24 @@ class MangaRepository(
   suspend fun loadChapterPagesDetailed(
     chapter: ChapterEntity,
     manga: MangaEntity? = null,
-    forceRefresh: Boolean = false,
-    preferDataSaver: Boolean = false,
-    skipOfflineFiles: Boolean = false
+    forceRefresh: Boolean = false
   ): ChapterPagesResult = withContext(Dispatchers.IO) {
-    // 1. Check downloaded offline files first (must pass real image magic-byte validation)
+    // 1. Check downloaded offline files first (must be real non-empty image files >= 512 bytes)
     val offlineDir = getChapterOfflineDir(chapter.id)
-    if (!skipOfflineFiles && chapter.isDownloaded && offlineDir != null && offlineDir.exists()) {
-      val allFiles = offlineDir.listFiles()?.filter { it.isFile }.orEmpty()
-      val validFiles = mutableListOf<File>()
-      for (file in allFiles) {
-        if (ImageRequestSupport.isValidLocalImageFile(file)) {
-          validFiles.add(file)
-        } else if (ImageRequestSupport.isFileInsideDirectory(file, offlineDir)) {
-          runCatching { file.delete() }
-        }
-      }
-      val expectedCount = chapter.pageCount
-      val looksComplete = validFiles.isNotEmpty() && (expectedCount <= 0 || validFiles.size >= expectedCount)
-      if (looksComplete) {
-        val localUrls = validFiles.sortedBy { it.name }.map { "file://${it.absolutePath}" }
+    if (chapter.isDownloaded && offlineDir != null && offlineDir.exists()) {
+      val localFiles = offlineDir.listFiles()
+        ?.filter { it.isFile && it.length() >= 512L }
+        ?.sortedBy { it.name }
+        ?.map { "file://${it.absolutePath}" }
+      if (!localFiles.isNullOrEmpty()) {
         return@withContext ChapterPagesResult(
-          pages = localUrls,
+          pages = localFiles,
           resolvedUrl = chapter.sourceUrl,
           resolvedSource = manga?.sourceName?.let { OnlineSource.fromCode(it) },
-          imageCount = localUrls.size
+          imageCount = localFiles.size
         )
       } else {
-        // Incomplete or corrupted download — clear false offline flag and fall back to streaming
+        // Stale or empty download flag — clear so UI doesn't show false offline status
         mangaDao.updateChapterDownloadStatus(chapter.id, false, 0f, 0L, 0L)
         refreshMangaDownloadStats(chapter.mangaId)
       }
@@ -463,7 +423,6 @@ class MangaRepository(
         }
         if (!fixedUrl.isNullOrBlank() && fixedUrl != effectiveChapter.sourceUrl) {
           effectiveChapter = effectiveChapter.copy(sourceUrl = fixedUrl, pageUrlsJson = null)
-          clearPageCacheTimestamp(effectiveChapter.id)
           runCatching { mangaDao.updateChapter(effectiveChapter) }
           effectiveForceRefresh = true
         }
@@ -475,7 +434,7 @@ class MangaRepository(
       emptyList()
     }
 
-    // 2. Check cached URLs in Room unless retry/forceRefresh, poisoned cache, or TTL expired
+    // 2. Check cached URLs in Room unless retry/forceRefresh or poisoned cache was detected
     var hadPoisonedCache = false
     if (!effectiveForceRefresh) {
       val cached = OnlineMangaService.parseJsonStringList(effectiveChapter.pageUrlsJson)
@@ -485,12 +444,7 @@ class MangaRepository(
           cachedUrls = cached,
           knownCoverUrls = knownCoverUrls
         )
-        val fresh = ImageRequestSupport.isCachedPageListFresh(
-          cachedAtMs = getPageCacheTimestamp(effectiveChapter.id),
-          nowMs = System.currentTimeMillis(),
-          pageUrls = cached
-        )
-        if (!poisoned && fresh) {
+        if (!poisoned) {
           return@withContext ChapterPagesResult(
             pages = cached,
             resolvedUrl = effectiveChapter.sourceUrl,
@@ -498,9 +452,7 @@ class MangaRepository(
             imageCount = cached.size
           )
         }
-        if (poisoned) {
-          hadPoisonedCache = true
-        }
+        hadPoisonedCache = true
         effectiveForceRefresh = true
       }
     }
@@ -510,8 +462,7 @@ class MangaRepository(
       chapter = effectiveChapter,
       manga = ownerManga,
       forceRefresh = effectiveForceRefresh,
-      knownCoverUrls = knownCoverUrls,
-      preferDataSaver = preferDataSaver
+      knownCoverUrls = knownCoverUrls
     )
     if (result.isSuccess) {
       mangaDao.updateChapterPageUrls(
@@ -519,7 +470,6 @@ class MangaRepository(
         pageUrlsJson = OnlineMangaService.toJsonStringList(result.pages),
         pageCount = result.pages.size
       )
-      recordPageCacheTimestamp(effectiveChapter.id, System.currentTimeMillis())
       val healedUrl = result.resolvedUrl
       if (isAsura && result.resolvedSource == OnlineSource.ASURA &&
         !healedUrl.isNullOrBlank() && healedUrl != effectiveChapter.sourceUrl &&
@@ -531,7 +481,6 @@ class MangaRepository(
         }
       }
     } else if (hadPoisonedCache) {
-      clearPageCacheTimestamp(effectiveChapter.id)
       mangaDao.updateChapterPageUrls(
         chapterId = effectiveChapter.id,
         pageUrlsJson = "[]",
@@ -539,33 +488,6 @@ class MangaRepository(
       )
     }
     result
-  }
-
-  /**
-   * Removes a corrupt local offline page file (strictly confined to the chapter's own directory)
-   * and returns refreshed online chapter pages so the reader self-heals instead of looping Retry.
-   */
-  suspend fun repairCorruptLocalPage(
-    chapter: ChapterEntity,
-    manga: MangaEntity?,
-    localFileUrl: String
-  ): ChapterPagesResult = withContext(Dispatchers.IO) {
-    val offlineDir = getChapterOfflineDir(chapter.id)
-    if (offlineDir != null && localFileUrl.startsWith("file://")) {
-      val target = File(localFileUrl.removePrefix("file://"))
-      if (ImageRequestSupport.isFileInsideDirectory(target, offlineDir)) {
-        runCatching { target.delete() }
-      }
-    }
-    mangaDao.updateChapterDownloadStatus(chapter.id, false, 0f, 0L, 0L)
-    refreshMangaDownloadStats(chapter.mangaId)
-    clearPageCacheTimestamp(chapter.id)
-    loadChapterPagesDetailed(
-      chapter = chapter,
-      manga = manga,
-      forceRefresh = true,
-      skipOfflineFiles = true
-    )
   }
 
   suspend fun saveCapturedChapterPages(
@@ -579,7 +501,6 @@ class MangaRepository(
       pageUrlsJson = OnlineMangaService.toJsonStringList(pageUrls),
       pageCount = pageUrls.size
     )
-    recordPageCacheTimestamp(chapterId, System.currentTimeMillis())
     if (!resolvedUrl.isNullOrBlank()) {
       val current = mangaDao.getChapterByIdSync(chapterId)
       if (current != null && current.sourceUrl != resolvedUrl) {
@@ -633,6 +554,7 @@ class MangaRepository(
     val sourceName = when {
       host.contains("asura", true) -> "ASURA"
       host.contains("weebcentral", true) -> "WEEBCENTRAL"
+      host.contains("anime-planet", true) -> "ANIMEPLANET"
       host.contains("mangapill", true) -> "MANGAPILL"
       host.contains("mangamelon", true) -> "MANGAMELON"
       host.contains("mangadex", true) -> "MANGADEX"
@@ -726,6 +648,7 @@ class MangaRepository(
     val sourceName = when {
       host.contains("asura", true) -> "ASURA"
       host.contains("weebcentral", true) -> "WEEBCENTRAL"
+      host.contains("anime-planet", true) -> "ANIMEPLANET"
       host.contains("mangapill", true) -> "MANGAPILL"
       host.contains("mangamelon", true) -> "MANGAMELON"
       host.contains("mangadex", true) -> "MANGADEX"
@@ -832,54 +755,6 @@ class MangaRepository(
     }
   }
 
-  private data class DownloadedPageOutcome(
-    val bytes: ByteArray? = null,
-    val extension: String = "jpg",
-    val likelyExpired: Boolean = false
-  )
-
-  private suspend fun fetchVerifiedPageBytes(imageUrl: String): DownloadedPageOutcome {
-    val passes = listOf(
-      RefererMode.AUTO_HOST to 0L,
-      RefererMode.AUTO_HOST to 450L,
-      RefererMode.NO_REFERER to 250L
-    )
-    var sawExpired = false
-    for ((mode, delayMs) in passes) {
-      if (delayMs > 0L) delay(delayMs)
-      try {
-        val reqBuilder = Request.Builder()
-          .url(imageUrl)
-          .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
-        if (mode == RefererMode.NO_REFERER) {
-          reqBuilder.header(ImageRequestSupport.HEADER_OMIT_REFERER, "1")
-        } else {
-          val referer = ImageRequestSupport.resolveRefererForImageUrl(imageUrl, mode)
-          if (!referer.isNullOrBlank()) {
-            reqBuilder.header("Referer", referer)
-          }
-        }
-        KuroHttpClient.okHttpClient.newCall(reqBuilder.get().build()).execute().use { resp ->
-          val contentType = resp.header("Content-Type")
-          if (resp.isSuccessful && !ImageRequestSupport.isLikelyHtmlOrErrorContentType(contentType)) {
-            val bytes = resp.body?.bytes()
-            if (bytes != null && bytes.size >= ImageRequestSupport.MIN_VALID_IMAGE_BYTES.toInt()) {
-              val format = ImageRequestSupport.detectImageFormat(bytes)
-              if (format != null) {
-                return DownloadedPageOutcome(bytes = bytes, extension = format.extension)
-              }
-            }
-          } else if (ImageRequestSupport.isLikelyExpiredLinkHttpCode(resp.code)) {
-            sawExpired = true
-          }
-        }
-      } catch (e: Exception) {
-        android.util.Log.w("MangaRepository", "Page download attempt ($mode) failed: ${e.message}")
-      }
-    }
-    return DownloadedPageOutcome(likelyExpired = sawExpired)
-  }
-
   suspend fun downloadChapter(chapterId: String, mangaId: String): String? {
     return withContext(Dispatchers.IO) {
       val chapter = mangaDao.getChapterByIdSync(chapterId) ?: return@withContext "Chapter not found."
@@ -894,22 +769,8 @@ class MangaRepository(
         timestamp = System.currentTimeMillis()
       )
 
-      // Reuse already-loaded fresh URLs first; otherwise fetch fresh from source
-      var urls = loadChapterPagesDetailed(
-        chapter = chapter,
-        manga = ownerManga,
-        forceRefresh = false,
-        skipOfflineFiles = true
-      ).pages.filter { it.startsWith("http") }
-
-      if (urls.isEmpty()) {
-        urls = loadChapterPagesDetailed(
-          chapter = chapter,
-          manga = ownerManga,
-          forceRefresh = true,
-          skipOfflineFiles = true
-        ).pages.filter { it.startsWith("http") }
-      }
+      val urls = loadChapterPageUrls(chapter, manga = ownerManga, forceRefresh = true)
+        .filter { it.startsWith("http") }
 
       if (urls.isEmpty()) {
         mangaDao.updateChapterDownloadStatus(chapterId, false, 0f, 0L, 0L)
@@ -919,21 +780,53 @@ class MangaRepository(
       if (dir.exists()) dir.deleteRecursively()
       dir.mkdirs()
 
-      var totalBytes = 0L
-      val savedIndices = mutableSetOf<Int>()
-      val expiredIndices = mutableSetOf<Int>()
-
-      urls.forEachIndexed { idx, imageUrl ->
-        val outcome = fetchVerifiedPageBytes(imageUrl)
-        if (outcome.bytes != null) {
-          val file = File(dir, String.format("page_%03d.%s", idx + 1, outcome.extension))
-          file.writeBytes(outcome.bytes)
-          totalBytes += outcome.bytes.size.toLong()
-          savedIndices.add(idx)
-        } else if (outcome.likelyExpired) {
-          expiredIndices.add(idx)
+      val defaultReferer = when (ownerManga?.sourceName?.uppercase()) {
+        "ASURA" -> "https://asurascans.com/"
+        "MANGAMELON" -> "https://mangamelon.com/"
+        "WEEBCENTRAL" -> "https://weebcentral.com/"
+        "ANIMEPLANET" -> "https://www.anime-planet.com/"
+        "MANGAPILL" -> "https://mangapill.com/"
+        "MANGADEX" -> "https://mangadex.org/"
+        else -> {
+          val src = chapter.sourceUrl ?: ownerManga?.sourceUrl
+          if (!src.isNullOrBlank() && src.startsWith("http")) {
+            Regex("""^(https?://[^/]+/?)""").find(src)?.groupValues?.get(1)
+          } else null
         }
-        val progress = ((idx + 1).toFloat() / urls.size).coerceIn(0.1f, 0.94f)
+      }
+
+      var totalBytes = 0L
+      var savedCount = 0
+      urls.forEachIndexed { idx, imageUrl ->
+        try {
+          val reqBuilder = Request.Builder()
+            .url(imageUrl)
+            .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+          val referer = when {
+            imageUrl.contains("mangadex", ignoreCase = true) -> "https://mangadex.org/"
+            imageUrl.contains("asurascans", ignoreCase = true) -> "https://asurascans.com/"
+            else -> defaultReferer
+          }
+          if (!referer.isNullOrBlank()) {
+            reqBuilder.header("Referer", referer)
+          }
+          KuroHttpClient.okHttpClient.newCall(reqBuilder.get().build()).execute().use { resp ->
+            val contentType = resp.header("Content-Type")?.lowercase().orEmpty()
+            val isHtmlError = contentType.contains("text/html") || contentType.contains("application/json")
+            if (resp.isSuccessful && !isHtmlError) {
+              val bytes = resp.body?.bytes()
+              if (bytes != null && bytes.size >= 512 && isLikelyImageBytes(bytes)) {
+                val file = File(dir, String.format("page_%03d.jpg", idx + 1))
+                file.writeBytes(bytes)
+                totalBytes += bytes.size.toLong()
+                savedCount++
+              }
+            }
+          }
+        } catch (e: Exception) {
+          android.util.Log.w("MangaRepository", "Failed saving page $idx: ${e.message}")
+        }
+        val progress = ((idx + 1).toFloat() / urls.size).coerceIn(0.1f, 0.98f)
         mangaDao.updateChapterDownloadStatus(
           chapterId = chapterId,
           isDownloaded = false,
@@ -943,43 +836,12 @@ class MangaRepository(
         )
       }
 
-      // If any pages looked expired/missing, refresh chapter links once and retry failed pages
-      if (savedIndices.size < urls.size && (expiredIndices.isNotEmpty() || savedIndices.isNotEmpty())) {
-        val refreshed = loadChapterPagesDetailed(
-          chapter = chapter,
-          manga = ownerManga,
-          forceRefresh = true,
-          preferDataSaver = ownerManga?.sourceName.equals("MANGADEX", ignoreCase = true) ||
-            urls.any { ImageRequestSupport.isMangaDexAtHomeUrl(it) },
-          skipOfflineFiles = true
-        ).pages.filter { it.startsWith("http") }
-
-        if (refreshed.isNotEmpty()) {
-          val canMapByIndex = refreshed.size == urls.size
-          if (canMapByIndex) {
-            urls = refreshed
-            for (idx in urls.indices) {
-              if (idx in savedIndices) continue
-              val outcome = fetchVerifiedPageBytes(urls[idx])
-              if (outcome.bytes != null) {
-                val file = File(dir, String.format("page_%03d.%s", idx + 1, outcome.extension))
-                file.writeBytes(outcome.bytes)
-                totalBytes += outcome.bytes.size.toLong()
-                savedIndices.add(idx)
-              }
-            }
-          }
-        }
-      }
-
-      val savedCount = savedIndices.size
-      if (savedCount == urls.size && totalBytes > 0L) {
+      if (savedCount > 0 && totalBytes > 0L) {
         mangaDao.updateChapterPageUrls(
           chapterId = chapterId,
           pageUrlsJson = OnlineMangaService.toJsonStringList(urls),
           pageCount = savedCount
         )
-        recordPageCacheTimestamp(chapterId, System.currentTimeMillis())
         mangaDao.updateChapterDownloadStatus(
           chapterId = chapterId,
           isDownloaded = true,
@@ -989,19 +851,6 @@ class MangaRepository(
         )
         refreshMangaDownloadStats(mangaId)
         null
-      } else if (savedCount > 0) {
-        val missing = urls.size - savedCount
-        // Keep online URLs fresh and avoid marking an incomplete chapter as offline-ready
-        mangaDao.updateChapterPageUrls(
-          chapterId = chapterId,
-          pageUrlsJson = OnlineMangaService.toJsonStringList(urls),
-          pageCount = urls.size
-        )
-        recordPageCacheTimestamp(chapterId, System.currentTimeMillis())
-        dir.deleteRecursively()
-        mangaDao.updateChapterDownloadStatus(chapterId, false, 0f, 0L, 0L)
-        refreshMangaDownloadStats(mangaId)
-        "Download incomplete: $missing of ${urls.size} pages could not be saved. Try again or switch server."
       } else {
         dir.deleteRecursively()
         mangaDao.updateChapterDownloadStatus(chapterId, false, 0f, 0L, 0L)
@@ -1009,6 +858,16 @@ class MangaRepository(
         "Image download was blocked by ${ownerManga?.sourceName ?: "server"} CDN. Switch server or open in Web Browser."
       }
     }
+  }
+
+  private fun isLikelyImageBytes(bytes: ByteArray): Boolean {
+    if (bytes.size < 12) return false
+    // Reject HTML/XML error payloads even if mislabeled
+    val head = String(bytes, 0, minOf(32, bytes.size), Charsets.US_ASCII).trimStart().lowercase()
+    if (head.startsWith("<!doctype") || head.startsWith("<html") || head.startsWith("<script")) {
+      return false
+    }
+    return true
   }
 
   suspend fun downloadAllChaptersForManga(mangaId: String) {

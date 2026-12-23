@@ -90,13 +90,15 @@ enum class OnlineSource(
   ALL("ALL", "All Sources", "🌐", ""),
   ASURA("ASURA", "Asura Scans", "⚔️", "https://asurascans.com"),
   MANGAMELON("MANGAMELON", "MangaMelon", "🍈", "https://mangamelon.com"),
-  MANGAPILL("MANGAPILL", "MangaPill", "💊", "https://mangapill.com"),
+  ANIMEPLANET("ANIMEPLANET", "Anime-Planet", "🪐", "https://www.anime-planet.com"),
   WEEBCENTRAL("WEEBCENTRAL", "WeebCentral", "⚡", "https://weebcentral.com"),
   MANGADEX("MANGADEX", "MangaDex", "🦊", "https://mangadex.org");
 
   companion object {
     fun fromCode(code: String): OnlineSource {
-      return entries.find { it.code.equals(code, ignoreCase = true) } ?: ALL
+      val normalized = code.trim().uppercase()
+      if (normalized == "ANIME-PLANET" || normalized == "ANIME_PLANET") return ANIMEPLANET
+      return entries.find { it.code.equals(normalized, ignoreCase = true) } ?: ALL
     }
   }
 }

@@ -13,29 +13,21 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.BrokenImage
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Translate
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -52,31 +44,22 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
-import coil.request.CachePolicy
 import coil.request.ImageRequest
-import com.example.R
 import com.example.data.local.ChapterEntity
 import com.example.data.local.MangaEntity
 import com.example.data.model.PageTransitionStyle
 import com.example.data.model.TargetLanguage
-import com.example.data.remote.ImageRequestSupport
 import com.example.data.remote.KuroHttpClient
-import com.example.data.remote.RefererMode
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceVariantDark
 import com.example.ui.theme.EmeraldGreen
 import com.example.ui.theme.NeonViolet
-import kotlinx.coroutines.delay
 import kotlin.math.absoluteValue
 
 /**
@@ -410,52 +393,12 @@ fun LiveWebComicPageItem(
   chapter: ChapterEntity,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
-  isRefreshingChapterLinks: Boolean = false,
-  refreshGeneration: Int = 0,
-  onRequestChapterRefresh: (String) -> Unit = {},
-  onManualRefreshLinks: () -> Unit = {},
-  onLocalPageCorrupt: (String) -> Unit = {},
-  onErrorStateChanged: (Boolean) -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
   val imageLoader = remember(context) { KuroHttpClient.getImageLoader(context) }
-  val isLocalFile = imageUrl.startsWith("file://")
-  val isHttpUrl = imageUrl.startsWith("http")
-
-  // Recovery state is keyed strictly on imageUrl + refreshGeneration so refreshed URLs reset cleanly
-  var manualRetrySeed by remember(imageUrl, refreshGeneration) { mutableIntStateOf(0) }
-  var activeStage by remember(imageUrl, refreshGeneration, manualRetrySeed) { mutableIntStateOf(0) }
-  var pendingStage by remember(imageUrl, refreshGeneration, manualRetrySeed) { mutableStateOf<Int?>(null) }
-  var isAwaitingLinkRefresh by remember(imageUrl, refreshGeneration, manualRetrySeed) { mutableStateOf(false) }
-  var showFinalError by remember(imageUrl, refreshGeneration, manualRetrySeed) { mutableStateOf(false) }
-  var hasRequestedRefresh by remember(imageUrl) { mutableStateOf(false) }
-  var hasReportedCorrupt by remember(imageUrl) { mutableStateOf(false) }
+  var retryTrigger by remember { mutableIntStateOf(0) }
   var showBubbleDetail by remember { mutableStateOf(false) }
-
-  // Advance retry stages after brief polite backoff without flashing an error card prematurely
-  LaunchedEffect(pendingStage, imageUrl, refreshGeneration, manualRetrySeed) {
-    val target = pendingStage ?: return@LaunchedEffect
-    delay(if (target == 1) 550L else 950L)
-    activeStage = target
-    pendingStage = null
-  }
-
-  // If link refresh or offline repair does not replace this URL within timeout, surface manual actions
-  LaunchedEffect(isAwaitingLinkRefresh, imageUrl, refreshGeneration, manualRetrySeed) {
-    if (!isAwaitingLinkRefresh) return@LaunchedEffect
-    delay(7_500L)
-    isAwaitingLinkRefresh = false
-    showFinalError = true
-  }
-
-  LaunchedEffect(showFinalError) {
-    onErrorStateChanged(showFinalError)
-  }
-
-  DisposableEffect(imageUrl) {
-    onDispose { onErrorStateChanged(false) }
-  }
 
   val script = getPanelScript(
     comicType = manga.comicType,
@@ -465,68 +408,41 @@ fun LiveWebComicPageItem(
     targetLang = targetLang
   )
 
-  val request = remember(imageUrl, refreshGeneration, manualRetrySeed, activeStage) {
-    val modelData: Any = if (isLocalFile) {
+  val request = remember(imageUrl, retryTrigger, manga.sourceName, chapter.sourceUrl) {
+    val modelData: Any = if (imageUrl.startsWith("file://")) {
       java.io.File(imageUrl.removePrefix("file://"))
     } else {
       imageUrl
     }
-    val bypassCache = activeStage >= 1 || manualRetrySeed > 0 || refreshGeneration > 0
-    val refererMode = if (activeStage >= 2) RefererMode.NO_REFERER else RefererMode.AUTO_HOST
-
     val builder = ImageRequest.Builder(context)
       .data(modelData)
-      .crossfade(false)
-      .setParameter("retry_stage", activeStage)
-      .setParameter("retry_seed", manualRetrySeed)
-      .setParameter("refresh_gen", refreshGeneration)
+      .setParameter("retry", retryTrigger)
+      .crossfade(true)
 
-    if (bypassCache) {
-      builder
-        .memoryCachePolicy(CachePolicy.WRITE_ONLY)
-        .diskCachePolicy(CachePolicy.WRITE_ONLY)
-    }
-
-    if (isHttpUrl) {
-      if (refererMode == RefererMode.NO_REFERER) {
-        builder.addHeader(ImageRequestSupport.HEADER_OMIT_REFERER, "1")
-      } else {
-        val referer = ImageRequestSupport.resolveRefererForImageUrl(imageUrl, refererMode)
-        if (!referer.isNullOrBlank()) {
-          builder.addHeader("Referer", referer)
+    if (imageUrl.startsWith("http")) {
+      val referer = when (manga.sourceName.uppercase()) {
+        "ASURA" -> when {
+          imageUrl.contains("mangadex", ignoreCase = true) -> "https://mangadex.org/"
+          imageUrl.contains("asuracomic", ignoreCase = true) -> "https://asuracomic.net/"
+          else -> "https://asurascans.com/"
         }
+        "MANGAMELON" -> "https://mangamelon.com/"
+        "WEEBCENTRAL" -> "https://weebcentral.com/"
+        "ANIMEPLANET" -> "https://www.anime-planet.com/"
+        "MANGAPILL" -> "https://mangapill.com/"
+        "MANGADEX" -> "https://mangadex.org/"
+        else -> {
+          val src = chapter.sourceUrl ?: manga.sourceUrl
+          if (!src.isNullOrBlank() && src.startsWith("http")) {
+            Regex("""^(https?://[^/]+/?)""").find(src)?.groupValues?.get(1)
+          } else null
+        }
+      }
+      if (!referer.isNullOrBlank()) {
+        builder.addHeader("Referer", referer)
       }
     }
     builder.build()
-  }
-
-  val loadingLabel = when {
-    isAwaitingLinkRefresh && isLocalFile -> stringResource(R.string.reader_page_repairing_offline)
-    isAwaitingLinkRefresh || (isRefreshingChapterLinks && showFinalError) -> stringResource(R.string.reader_page_refreshing_links)
-    pendingStage != null -> stringResource(R.string.reader_page_retrying, pageNum, pendingStage!!, 2)
-    activeStage in 1..2 -> stringResource(R.string.reader_page_retrying, pageNum, activeStage, 2)
-    else -> stringResource(R.string.reader_page_loading, pageNum, totalPageCount)
-  }
-
-  val errorTitle = stringResource(R.string.reader_page_error_title, pageNum)
-  val errorHint = stringResource(R.string.reader_page_error_hint)
-  val retryLabel = stringResource(R.string.reader_page_retry)
-  val refreshLinksLabel = stringResource(R.string.reader_page_refresh_links)
-  val retryCd = stringResource(R.string.reader_page_retry_cd, pageNum)
-  val refreshLinksCd = stringResource(R.string.reader_page_refresh_links_cd)
-
-  val triggerManualRetry: () -> Unit = {
-    showFinalError = false
-    isAwaitingLinkRefresh = false
-    pendingStage = null
-    manualRetrySeed++
-  }
-
-  val triggerManualRefresh: () -> Unit = {
-    showFinalError = false
-    pendingStage = null
-    isAwaitingLinkRefresh = true
-    onManualRefreshLinks()
   }
 
   Box(
@@ -543,135 +459,44 @@ fun LiveWebComicPageItem(
       contentDescription = "${manga.title} Page $pageNum",
       contentScale = if (isWebtoonMode) ContentScale.FillWidth else ContentScale.Fit,
       modifier = if (isWebtoonMode) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
-      onSuccess = {
-        pendingStage = null
-        isAwaitingLinkRefresh = false
-        showFinalError = false
-      },
-      onError = {
-        if (showFinalError || pendingStage != null || isAwaitingLinkRefresh) {
-          return@SubcomposeAsyncImage
-        }
-        when {
-          isLocalFile -> {
-            if (!hasReportedCorrupt) {
-              hasReportedCorrupt = true
-              isAwaitingLinkRefresh = true
-              onLocalPageCorrupt(imageUrl)
-            } else {
-              showFinalError = true
-            }
-          }
-          activeStage == 0 -> pendingStage = 1
-          activeStage == 1 -> pendingStage = 2
-          else -> {
-            if (!hasRequestedRefresh) {
-              hasRequestedRefresh = true
-              isAwaitingLinkRefresh = true
-              onRequestChapterRefresh(imageUrl)
-            } else {
-              showFinalError = true
-            }
-          }
-        }
-      },
       loading = {
-        PageStatusPlaceholder(
-          message = loadingLabel,
-          isWebtoonMode = isWebtoonMode,
-          isRetrying = activeStage > 0 || pendingStage != null || isAwaitingLinkRefresh
-        )
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(340.dp)
+            .background(Color(0xFF12111B)),
+          contentAlignment = Alignment.Center
+        ) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            CircularProgressIndicator(color = CookieGold, strokeWidth = 2.5.dp, modifier = Modifier.size(28.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+              text = "Loading Page $pageNum / $totalPageCount...",
+              color = Color.White.copy(alpha = 0.7f),
+              fontSize = 11.sp
+            )
+          }
+        }
       },
       error = {
-        if (showFinalError && !isAwaitingLinkRefresh) {
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .then(if (isWebtoonMode) Modifier.height(300.dp) else Modifier.fillMaxSize())
-              .background(Color(0xFF14131E))
-              .padding(horizontal = 24.dp, vertical = 20.dp),
-            contentAlignment = Alignment.Center
-          ) {
-            Card(
-              shape = RoundedCornerShape(18.dp),
-              colors = CardDefaults.cardColors(containerColor = CookieSurfaceVariantDark),
-              modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = triggerManualRetry)
-                .testTag("reader_page_error_card_$pageNum")
-            ) {
-              Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier
-                  .fillMaxWidth()
-                  .padding(horizontal = 20.dp, vertical = 20.dp)
-              ) {
-                Icon(
-                  imageVector = Icons.Default.BrokenImage,
-                  contentDescription = null,
-                  tint = CookieGold.copy(alpha = 0.9f),
-                  modifier = Modifier.size(30.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                  text = errorTitle,
-                  style = MaterialTheme.typography.titleSmall,
-                  color = Color.White,
-                  fontWeight = FontWeight.SemiBold,
-                  textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                  text = errorHint,
-                  style = MaterialTheme.typography.bodySmall,
-                  color = Color.White.copy(alpha = 0.7f),
-                  textAlign = TextAlign.Center
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                  horizontalArrangement = Arrangement.spacedBy(10.dp),
-                  verticalAlignment = Alignment.CenterVertically
-                ) {
-                  Button(
-                    onClick = triggerManualRetry,
-                    colors = ButtonDefaults.buttonColors(
-                      containerColor = CookieGold,
-                      contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                      .heightIn(min = 48.dp)
-                      .semantics { contentDescription = retryCd }
-                      .testTag("reader_page_retry_button_$pageNum")
-                  ) {
-                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(retryLabel, fontWeight = FontWeight.SemiBold)
-                  }
-                  if (isHttpUrl || isLocalFile) {
-                    OutlinedButton(
-                      onClick = triggerManualRefresh,
-                      shape = RoundedCornerShape(12.dp),
-                      modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .semantics { contentDescription = refreshLinksCd }
-                        .testTag("reader_page_refresh_links_button_$pageNum")
-                    ) {
-                      Icon(Icons.Default.Sync, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
-                      Spacer(modifier = Modifier.width(6.dp))
-                      Text(refreshLinksLabel, color = Color.White, fontWeight = FontWeight.Medium)
-                    }
-                  }
-                }
-              }
-            }
+        Box(
+          modifier = Modifier
+            .fillMaxWidth()
+            .height(280.dp)
+            .background(Color(0xFF1A1726))
+            .clickable { retryTrigger++ },
+          contentAlignment = Alignment.Center
+        ) {
+          Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Icon(Icons.Default.Refresh, contentDescription = "Retry Page", tint = CookieGold, modifier = Modifier.size(28.dp))
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+              text = "Page $pageNum could not load • Tap to retry",
+              color = Color.White.copy(alpha = 0.8f),
+              fontSize = 12.sp,
+              fontWeight = FontWeight.Medium
+            )
           }
-        } else {
-          PageStatusPlaceholder(
-            message = loadingLabel,
-            isWebtoonMode = isWebtoonMode,
-            isRetrying = true
-          )
         }
       }
     )
@@ -1052,36 +877,3 @@ private fun getPanelScript(
     }
   }
 }
-
-@Composable
-private fun PageStatusPlaceholder(
-  message: String,
-  isWebtoonMode: Boolean,
-  isRetrying: Boolean
-) {
-  Box(
-    modifier = Modifier
-      .fillMaxWidth()
-      .then(if (isWebtoonMode) Modifier.height(320.dp) else Modifier.fillMaxSize())
-      .background(Color(0xFF12111B))
-      .padding(horizontal = 24.dp),
-    contentAlignment = Alignment.Center
-  ) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-      CircularProgressIndicator(
-        color = if (isRetrying) CookieGold else CookieGold.copy(alpha = 0.85f),
-        strokeWidth = 2.5.dp,
-        modifier = Modifier.size(28.dp)
-      )
-      Spacer(modifier = Modifier.height(10.dp))
-      Text(
-        text = message,
-        color = Color.White.copy(alpha = if (isRetrying) 0.85f else 0.7f),
-        fontSize = 12.sp,
-        fontWeight = if (isRetrying) FontWeight.Medium else FontWeight.Normal,
-        textAlign = TextAlign.Center
-      )
-    }
-  }
-}
-

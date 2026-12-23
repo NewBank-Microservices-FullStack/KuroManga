@@ -113,7 +113,11 @@ fun BrowseScreen(
 
   var filtersExpanded by remember { mutableStateOf(false) }
   val hasActiveInlineFilter = selectedComicType != "ALL" || selectedGenre != "All"
-  val continueReadingManga = allMangas.firstOrNull { it.lastReadChapterNum != null }
+  val continueReadingManga = remember(allMangas) {
+    allMangas
+      .filter { it.lastReadChapterNum != null }
+      .maxByOrNull { it.lastReadTimestamp }
+  }
   val focusManager = LocalFocusManager.current
 
   val selectedSourceDiag = if (selectedOnlineSource != OnlineSource.ALL) {
@@ -457,24 +461,30 @@ fun BrowseScreen(
         }
       }
 
-      // Collapsible Top Ranked dropdown (collapsed by default so covers appear immediately)
+      // Collapsible Top Ranked dropdown (blank/hidden on MangaMelon to prevent conflicting lists)
       if (searchQuery.isEmpty() && (
           selectedOnlineSource == OnlineSource.ALL ||
-            selectedOnlineSource == OnlineSource.ASURA ||
-            selectedOnlineSource == OnlineSource.MANGAMELON
+            selectedOnlineSource == OnlineSource.ASURA
           )
       ) {
-        item(key = "leaderboard_dropdown") {
-          LeaderboardSection(
-            period = leaderboardPeriod,
-            mangas = leaderboardMangas,
-            isLoading = isLoadingLeaderboard,
-            onSelectPeriod = { viewModel.selectLeaderboardPeriod(it) },
-            onRefresh = { viewModel.refreshLeaderboard() },
-            onOpenManga = { onOpenDetails(it) },
-            initiallyExpanded = false,
-            modifier = Modifier.padding(top = 4.dp)
-          )
+        val scopedLeaderboard = if (selectedOnlineSource == OnlineSource.ASURA) {
+          leaderboardMangas.filter { it.sourceName.equals("ASURA", ignoreCase = true) }
+        } else {
+          leaderboardMangas
+        }
+        if (scopedLeaderboard.isNotEmpty() || isLoadingLeaderboard) {
+          item(key = "leaderboard_dropdown") {
+            LeaderboardSection(
+              period = leaderboardPeriod,
+              mangas = scopedLeaderboard,
+              isLoading = isLoadingLeaderboard,
+              onSelectPeriod = { viewModel.selectLeaderboardPeriod(it) },
+              onRefresh = { viewModel.refreshLeaderboard() },
+              onOpenManga = { onOpenDetails(it) },
+              initiallyExpanded = false,
+              modifier = Modifier.padding(top = 4.dp)
+            )
+          }
         }
       }
 

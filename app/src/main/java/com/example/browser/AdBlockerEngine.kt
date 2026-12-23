@@ -103,6 +103,7 @@ object AdBlockerEngine {
       lower.contains("asurascans.com/asura-images/") ||
       lower.contains("asurascans.com/_astro/") ||
       lower.contains("uploads.mangadex.org") ||
+      lower.contains("anime-planet.com") ||
       lower.contains("readdetectiveconan.com") ||
       lower.contains("mangapill.com") ||
       lower.contains("lowee.us") ||

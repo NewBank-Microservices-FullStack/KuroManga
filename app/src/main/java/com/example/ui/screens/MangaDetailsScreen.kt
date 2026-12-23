@@ -422,7 +422,7 @@ fun MangaDetailsScreen(
             OnlineSource.ASURA,
             OnlineSource.MANGAMELON,
             OnlineSource.WEEBCENTRAL,
-            OnlineSource.MANGAPILL,
+            OnlineSource.ANIMEPLANET,
             OnlineSource.MANGADEX
           )
           val activeSourceLabel = OnlineSource.fromCode(currentManga.sourceName).let {

@@ -116,7 +116,7 @@ object KuroFilterCatalog {
   fun sourceCodeShort(code: String): String = when (code.uppercase()) {
     "ASURA" -> "Asura"
     "MANGAMELON" -> "Melon"
-    "MANGAPILL" -> "Pill"
+    "ANIMEPLANET" -> "Planet"
     "WEEBCENTRAL" -> "Weeb"
     "MANGADEX" -> "Dex"
     else -> "Web"

@@ -114,7 +114,7 @@ object SourceDiagnosticsFormatter {
     OnlineSource.ASURA,
     OnlineSource.MANGAMELON,
     OnlineSource.MANGADEX,
-    OnlineSource.MANGAPILL,
+    OnlineSource.ANIMEPLANET,
     OnlineSource.WEEBCENTRAL
   )
 

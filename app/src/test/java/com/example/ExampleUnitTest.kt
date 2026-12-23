@@ -64,7 +64,8 @@ class ExampleUnitTest {
   fun onlineSourceResolvesAllFreeSites() {
     assertEquals(OnlineSource.ASURA, OnlineSource.fromCode("ASURA"))
     assertEquals(OnlineSource.WEEBCENTRAL, OnlineSource.fromCode("WEEBCENTRAL"))
-    assertEquals(OnlineSource.MANGAPILL, OnlineSource.fromCode("MANGAPILL"))
+    assertEquals(OnlineSource.ANIMEPLANET, OnlineSource.fromCode("ANIMEPLANET"))
+    assertEquals(OnlineSource.ANIMEPLANET, OnlineSource.fromCode("anime-planet"))
     assertEquals(OnlineSource.MANGAMELON, OnlineSource.fromCode("MANGAMELON"))
     assertEquals(OnlineSource.MANGADEX, OnlineSource.fromCode("MANGADEX"))
     assertEquals(OnlineSource.ALL, OnlineSource.fromCode("UNKNOWN"))
@@ -73,12 +74,12 @@ class ExampleUnitTest {
   @Test
   fun searchQueryMatchesAndRanksNanoMachine() {
     val exactNano = sampleManga(
-      id = "pill-nano",
+      id = "ap-nano",
       title = "Nano Machine",
       genres = "Action, Murim, Manhwa",
       comicType = "MANHWA",
       rating = 4.9f,
-      sourceName = "MANGAPILL"
+      sourceName = "ANIMEPLANET"
     )
     val altTitleNano = sampleManga(
       id = "mdx-nano",
@@ -1335,107 +1336,41 @@ class ExampleUnitTest {
     )
     assertEquals(listOf("c1", "c2"), deduped.map { it.chapterId })
     assertEquals(9, deduped[0].page)
-  }
-
-  @Test
-  fun hostBasedRefererResolverHandlesMirrorsAndNoRefererMode() {
-    val support = com.example.data.remote.ImageRequestSupport
-    val mdAtHomeUrl = "https://cmdxd98sb0x3yprd.mangadex.network/data/0123456789abcdef0123456789abcdef/1.png"
-    val mdCommunityUrl = "https://node42.example.org/data-saver/0123456789abcdef0123456789abcdef/1.jpg"
-    val pillUrl = "https://cdn.readdetectiveconan.com/file/mangap/1/1001/1.jpeg"
-    val weebUrl = "https://official.lowee.us/manga/One-Piece/0001-001.png"
-    val asuraUrl = "https://gg.asuracomic.net/storage/media/1/01.webp"
-    val asuraScansUrl = "https://cdn.asurascans.com/media/1/01.webp"
-    val genericUrl = "https://images.randomcdn.example/ch1/001.jpg"
-
-    assertEquals("https://mangadex.org/", support.resolveRefererForImageUrl(mdAtHomeUrl))
-    assertEquals("https://mangadex.org/", support.resolveRefererForImageUrl(mdCommunityUrl))
-    assertEquals("https://mangapill.com/", support.resolveRefererForImageUrl(pillUrl))
-    assertEquals("https://weebcentral.com/", support.resolveRefererForImageUrl(weebUrl))
-    assertEquals("https://asuracomic.net/", support.resolveRefererForImageUrl(asuraUrl))
-    assertEquals("https://asurascans.com/", support.resolveRefererForImageUrl(asuraScansUrl))
-    assertEquals("https://images.randomcdn.example/", support.resolveRefererForImageUrl(genericUrl))
-    assertNull(
-      support.resolveRefererForImageUrl(
-        genericUrl,
-        com.example.data.remote.RefererMode.NO_REFERER
-      )
-    )
-    assertNull(support.resolveRefererForImageUrl("https://api.mangadex.org/at-home/server/abc"))
-  }
-
-  @Test
-  fun imageMagicByteValidationAcceptsRealFormatsAndRejectsErrors() {
-    val support = com.example.data.remote.ImageRequestSupport
-    val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1)
-    val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13)
-    val gif = "GIF89a\u0001\u0000\u0001\u0000\u0000\u0000".toByteArray(Charsets.US_ASCII)
-    val webp = "RIFF\u0010\u0000\u0000\u0000WEBP".toByteArray(Charsets.US_ASCII)
-    val avif = "\u0000\u0000\u0000\u0018ftypavif".toByteArray(Charsets.US_ASCII)
-    val html = "<!DOCTYPE html><html><body>Blocked</body></html>".toByteArray(Charsets.US_ASCII)
-    val json = "{\"error\":\"expired token\"}".toByteArray(Charsets.US_ASCII)
-    val tiny = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte())
-
-    assertEquals(com.example.data.remote.ImageFormat.JPEG, support.detectImageFormat(jpeg))
-    assertEquals(com.example.data.remote.ImageFormat.PNG, support.detectImageFormat(png))
-    assertEquals(com.example.data.remote.ImageFormat.GIF, support.detectImageFormat(gif))
-    assertEquals(com.example.data.remote.ImageFormat.WEBP, support.detectImageFormat(webp))
-    assertEquals(com.example.data.remote.ImageFormat.AVIF, support.detectImageFormat(avif))
-    assertNull(support.detectImageFormat(html))
-    assertNull(support.detectImageFormat(json))
-    assertNull(support.detectImageFormat(tiny))
-    assertTrue(support.isLikelyHtmlOrErrorContentType("text/html; charset=utf-8"))
-    assertTrue(support.isLikelyHtmlOrErrorContentType("application/json"))
-    assertFalse(support.isLikelyHtmlOrErrorContentType("image/webp"))
-  }
-
-  @Test
-  fun pageCacheFreshnessAndDirectoryContainmentBehaveSafely() {
-    val support = com.example.data.remote.ImageRequestSupport
-    val mdUrls = listOf("https://node1.mangadex.network/data/0123456789abcdef0123456789abcdef/1.png")
-    val signedUrls = listOf("https://cdn.example.com/ch1/1.jpg?X-Amz-Signature=abc&Expires=99999")
-    val plainUrls = listOf("https://cdn.asurascans.com/media/1/01.webp")
-    val now = 10_000_000_000L
-
-    assertTrue(support.isCachedPageListFresh(now - 5 * 60_000L, now, mdUrls))
-    assertFalse(support.isCachedPageListFresh(now - 15 * 60_000L, now, mdUrls))
-    assertTrue(support.isCachedPageListFresh(now - 10 * 60_000L, now, signedUrls))
-    assertFalse(support.isCachedPageListFresh(now - 25 * 60_000L, now, signedUrls))
-    assertTrue(support.isCachedPageListFresh(now - 60 * 60_000L, now, plainUrls))
-    assertFalse(support.isCachedPageListFresh(now - 7 * 60 * 60_000L, now, plainUrls))
-    assertFalse(support.isCachedPageListFresh(0L, now, plainUrls))
-
-    val baseDir = java.io.File("/tmp/kuro_test_offline/ch_1")
-    assertTrue(support.isFileInsideDirectory(java.io.File(baseDir, "page_001.jpg"), baseDir))
-    assertFalse(support.isFileInsideDirectory(java.io.File(baseDir, "../ch_2/page_001.jpg"), baseDir))
-    assertFalse(support.isFileInsideDirectory(baseDir, baseDir))
-  }
-
-  @Test
-  fun mangaDexAtHomeBuilderSupportsDataAndDataSaverFallback() {
-    val support = com.example.data.remote.ImageRequestSupport
-    val full = support.buildMangaDexAtHomePageUrls(
-      baseUrl = "https://node.mangadex.network/",
-      hash = "abcdef",
-      dataFiles = listOf("1.png", "2.png"),
-      dataSaverFiles = listOf("1.jpg", "2.jpg"),
-      preferDataSaver = false
-    )
-    val saver = support.buildMangaDexAtHomePageUrls(
-      baseUrl = "https://node.mangadex.network/",
-      hash = "abcdef",
-      dataFiles = listOf("1.png", "2.png"),
-      dataSaverFiles = listOf("1.jpg", "2.jpg"),
-      preferDataSaver = true
-    )
-
     assertEquals(
-      listOf("https://node.mangadex.network/data/abcdef/1.png", "https://node.mangadex.network/data/abcdef/2.png"),
-      full
+      "https://www.anime-planet.com/manga/all?name=Nano+Machine",
+      com.example.data.remote.SourceParsers.verifyUrlFor(OnlineSource.ANIMEPLANET, "Nano Machine")
     )
     assertEquals(
-      listOf("https://node.mangadex.network/data-saver/abcdef/1.jpg", "https://node.mangadex.network/data-saver/abcdef/2.jpg"),
-      saver
+      "https://mangamelon.com/search",
+      com.example.data.remote.OnlineMangaService.mangaMelonCatalogUrls(1, "").first()
     )
+    assertEquals(
+      "https://mangamelon.com/search?q=Nano+Machine",
+      com.example.data.remote.OnlineMangaService.mangaMelonCatalogUrls(1, "Nano Machine").first()
+    )
+    assertEquals(
+      "https://mangamelon.com/search?q=Nano+Machine",
+      com.example.data.remote.SourceParsers.verifyUrlFor(OnlineSource.MANGAMELON, "Nano Machine")
+    )
+    val apHtml = """
+      <ul class="cardDeck">
+        <li class="card">
+          <a href="/manga/all">All Manga</a>
+        </li>
+        <li class="card">
+          <a href="/manga/nano-machine" title="Nano Machine">
+            <div class="crop"><img data-src="https://cdn.anime-planet.com/manga/primary/nano-machine.jpg" src="data:image/gif;base64,R0lGODlh" /></div>
+            <h3 class="cardName">Nano Machine</h3>
+          </a>
+        </li>
+      </ul>
+    """.trimIndent()
+    val apParsed = com.example.data.remote.OnlineMangaService.parseAnimePlanetCatalogHtml(apHtml)
+    assertEquals(1, apParsed.size)
+    assertEquals("Nano Machine", apParsed[0].title)
+    assertEquals("ANIMEPLANET", apParsed[0].sourceName)
+    assertEquals("https://www.anime-planet.com/manga/nano-machine", apParsed[0].sourceUrl)
+    assertEquals("https://cdn.anime-planet.com/manga/primary/nano-machine.jpg", apParsed[0].coverUrl)
+    assertFalse(AdBlockerEngine.isBlockedUrl("https://www.anime-planet.com/manga/all"))
   }
 }

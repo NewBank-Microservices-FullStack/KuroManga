@@ -86,14 +86,14 @@ object SourceParsers {
     val enc = if (trimmed.isNotBlank()) URLEncoder.encode(trimmed, "UTF-8") else ""
     return when (source) {
       OnlineSource.ASURA -> if (enc.isNotBlank()) "https://asurascans.com/browse?search=$enc" else "https://asurascans.com/browse"
-      OnlineSource.MANGAMELON -> if (enc.isNotBlank()) "https://mangamelon.com/?s=$enc&post_type=wp-manga" else "https://mangamelon.com/"
+      OnlineSource.MANGAMELON -> if (enc.isNotBlank()) "https://mangamelon.com/search?q=$enc" else "https://mangamelon.com/search"
       OnlineSource.MANGADEX -> if (enc.isNotBlank()) {
         "https://mangadex.org/titles?q=$enc&translatedLang=en"
       } else {
         "https://mangadex.org/titles?order=followedCount.desc&translatedLang=en&onlyAvailableChapters=true"
       }
       OnlineSource.WEEBCENTRAL -> if (enc.isNotBlank()) "https://weebcentral.com/search?text=$enc" else "https://weebcentral.com/"
-      OnlineSource.MANGAPILL -> if (enc.isNotBlank()) "https://mangapill.com/search?q=$enc" else "https://mangapill.com/"
+      OnlineSource.ANIMEPLANET -> if (enc.isNotBlank()) "https://www.anime-planet.com/manga/all?name=$enc" else "https://www.anime-planet.com/manga/all"
       OnlineSource.ALL -> "https://asurascans.com/"
     }
   }
@@ -191,6 +191,8 @@ object SourceParsers {
     "mangamelon live",
     "mangamelon free web catalog",
     "mangamelon",
+    "anime-planet live",
+    "anime-planet",
     "mangapill live",
     "weebcentral live",
     "mangadex live",

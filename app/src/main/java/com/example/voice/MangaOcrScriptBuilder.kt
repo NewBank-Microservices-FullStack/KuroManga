@@ -45,6 +45,7 @@ object MangaOcrScriptBuilder {
     "asura scans",
     "mangadex",
     "mangamelon",
+    "anime-planet",
     "mangapill",
     "weebcentral",
     "flamecomics",

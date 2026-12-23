@@ -1093,12 +1093,49 @@ object SourceExtractionScripts {
     """.trimIndent()
   }
 
+  const val ANIMEPLANET_CATALOG_EXTRACT_JS = """
+    (function() {
+      var origin = 'https://www.anime-planet.com';
+      var skip = /^(all|read-online|top-manga|tags|recommendations|reviews|characters|people|magazines|publishers|news)$/i;
+      var items = [];
+      var seen = {};
+      var cards = document.querySelectorAll('li.card, ul.cardDeck li');
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i];
+        var a = card.querySelector('a[href*="/manga/"]');
+        if (!a) continue;
+        var rawHref = a.getAttribute('href') || '';
+        var abs = rawHref.indexOf('http') === 0 ? rawHref : origin + (rawHref.charAt(0) === '/' ? '' : '/') + rawHref;
+        var m = abs.match(/\/manga\/([^\/?#]+)/i);
+        if (!m || !m[1] || skip.test(m[1])) continue;
+        var cleanUrl = origin + '/manga/' + m[1];
+        if (seen[cleanUrl]) continue;
+        var titleEl = card.querySelector('h3.cardName, h3.mainName, h3, .title');
+        var title = (titleEl && titleEl.textContent) || a.getAttribute('title') || '';
+        title = title.replace(/\s+/g, ' ').trim();
+        if (!title || title.length < 2) continue;
+        var img = card.querySelector('img');
+        var cover = '';
+        if (img) {
+          cover = img.getAttribute('data-src') || img.getAttribute('src') || '';
+          if (cover.indexOf('data:') === 0) cover = '';
+          if (cover && cover.indexOf('//') === 0) cover = 'https:' + cover;
+          else if (cover && cover.charAt(0) === '/') cover = origin + cover;
+        }
+        seen[cleanUrl] = true;
+        items.push({ title: title, url: cleanUrl, cover: cover });
+        if (items.length >= 36) break;
+      }
+      return JSON.stringify(items);
+    })();
+  """
+
   fun catalogExtractorFor(source: OnlineSource): String = when (source) {
     OnlineSource.ASURA -> ASURA_CATALOG_EXTRACT_JS
     OnlineSource.MANGADEX -> MANGADEX_CATALOG_EXTRACT_JS
+    OnlineSource.ANIMEPLANET -> ANIMEPLANET_CATALOG_EXTRACT_JS
     OnlineSource.MANGAMELON,
     OnlineSource.WEEBCENTRAL,
-    OnlineSource.MANGAPILL,
     OnlineSource.ALL -> MELON_CATALOG_EXTRACT_JS
   }
 
@@ -1225,7 +1262,30 @@ object SourceExtractionScripts {
             totalChapters = 0
           )
         }
-        OnlineSource.MANGAPILL, OnlineSource.ALL -> null
+        OnlineSource.ANIMEPLANET -> {
+          val slug = Regex("""/manga/([^/?#]+)""", RegexOption.IGNORE_CASE)
+            .find(seriesUrl)?.groupValues?.getOrNull(1).orEmpty()
+          if (slug.isBlank()) return@mapNotNull null
+          MangaEntity(
+            id = "ap-${slug.take(40).replace(Regex("[^a-zA-Z0-9_-]"), "-")}",
+            title = title,
+            altTitle = "Anime-Planet Live",
+            author = "Anime-Planet",
+            artist = "Anime-Planet",
+            coverDrawableName = "cover_shonen_manga",
+            coverUrl = cover,
+            sourceName = "ANIMEPLANET",
+            sourceUrl = "https://www.anime-planet.com/manga/$slug",
+            synopsis = "Loaded live from Anime-Planet.",
+            genres = "Manga, Action, Fantasy",
+            comicType = resolvedType ?: "MANGA",
+            status = "Ongoing",
+            rating = 4.5f,
+            views = "Anime-Planet",
+            totalChapters = 0
+          )
+        }
+        OnlineSource.ALL -> null
       }
     }.distinctBy { it.id }
   }

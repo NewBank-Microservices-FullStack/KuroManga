@@ -100,7 +100,7 @@ object LibraryBackupCodec {
   const val MAX_HISTORY = 1_000
 
   private val allowedSources = setOf(
-    "ASURA", "MANGAMELON", "MANGAPILL", "WEEBCENTRAL", "MANGADEX", "BROWSER"
+    "ASURA", "MANGAMELON", "ANIMEPLANET", "MANGAPILL", "WEEBCENTRAL", "MANGADEX", "BROWSER"
   )
   private val retiredSources = setOf("LOCAL", "COMICK")
   private val safeDrawableRegex = Regex("^[a-z0-9_]{1,64}$")
