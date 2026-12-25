@@ -1,5 +1,8 @@
 package com.example.ui.screens.reader
 
+import android.graphics.Bitmap
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,7 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -50,7 +55,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import coil.compose.SubcomposeAsyncImageContent
+import coil.request.CachePolicy
 import coil.request.ImageRequest
+import coil.size.Precision
 import com.example.data.local.ChapterEntity
 import com.example.data.local.MangaEntity
 import com.example.data.model.PageTransitionStyle
@@ -380,6 +388,126 @@ fun MangaPanelItem(
 }
 
 /**
+ * Resolves the Referer header for a chapter page image using the image URL's actual host first
+ * (so mirror-rescued and mixed-CDN chapters don't send the wrong server's Referer), falling back
+ * to the manga's primary source or chapter origin only for unrecognized image hosts.
+ */
+internal fun resolveImageReferer(
+  imageUrl: String,
+  sourceName: String,
+  chapterSourceUrl: String?,
+  mangaSourceUrl: String?
+): String? {
+  if (!imageUrl.startsWith("http", ignoreCase = true)) return null
+  val lowerUrl = imageUrl.lowercase()
+  return when {
+    lowerUrl.contains("mangadex") -> "https://mangadex.org/"
+    lowerUrl.contains("asurascans") -> "https://asurascans.com/"
+    lowerUrl.contains("asuracomic") -> "https://asuracomic.net/"
+    lowerUrl.contains("mangamelon") -> "https://mangamelon.com/"
+    lowerUrl.contains("weebcentral") ||
+      lowerUrl.contains("lowee.us") ||
+      lowerUrl.contains("lastation.us") ||
+      lowerUrl.contains("planeptune.us") -> "https://weebcentral.com/"
+    lowerUrl.contains("anime-planet") -> "https://www.anime-planet.com/"
+    lowerUrl.contains("mangapill") || lowerUrl.contains("readdetectiveconan") -> "https://mangapill.com/"
+    lowerUrl.contains("flamecomics") -> "https://flamecomics.xyz/"
+    else -> when (sourceName.uppercase()) {
+      "ASURA" -> "https://asurascans.com/"
+      "MANGAMELON" -> "https://mangamelon.com/"
+      "WEEBCENTRAL" -> "https://weebcentral.com/"
+      "ANIMEPLANET" -> "https://www.anime-planet.com/"
+      "MANGAPILL" -> "https://mangapill.com/"
+      "MANGADEX" -> "https://mangadex.org/"
+      else -> {
+        val src = chapterSourceUrl ?: mangaSourceUrl
+        if (!src.isNullOrBlank() && src.startsWith("http", ignoreCase = true)) {
+          Regex("""^(https?://[^/]+/?)""").find(src)?.groupValues?.get(1)
+        } else null
+      }
+    }
+  }
+}
+
+internal data class VerticalTileBound(
+  val topPx: Int,
+  val heightPx: Int
+)
+
+internal const val MAX_SAFE_TILE_HEIGHT_PX = 2048
+
+/**
+ * Splits a tall comic/webtoon strip into seamless vertical slice ranges so every tile stays
+ * well under Android GPU GL_MAX_TEXTURE_SIZE (4096px on many emulators and devices).
+ */
+internal fun computeVerticalTileBounds(
+  totalHeightPx: Int,
+  maxTileHeightPx: Int = MAX_SAFE_TILE_HEIGHT_PX
+): List<VerticalTileBound> {
+  if (totalHeightPx <= 0) return emptyList()
+  val safeMax = maxTileHeightPx.coerceAtLeast(256)
+  val bounds = mutableListOf<VerticalTileBound>()
+  var y = 0
+  while (y < totalHeightPx) {
+    val h = (totalHeightPx - y).coerceAtMost(safeMax)
+    bounds.add(VerticalTileBound(topPx = y, heightPx = h))
+    y += h
+  }
+  return bounds
+}
+
+@Composable
+private fun TiledWebtoonBitmap(
+  bitmap: Bitmap,
+  contentDescription: String,
+  modifier: Modifier = Modifier
+) {
+  val tiles: List<Pair<ImageBitmap, Float>> = remember(bitmap) {
+    if (bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) {
+      emptyList()
+    } else {
+      runCatching {
+        val bounds = computeVerticalTileBounds(bitmap.height, MAX_SAFE_TILE_HEIGHT_PX)
+        bounds.map { bound ->
+          val slice = if (bounds.size == 1) {
+            bitmap
+          } else {
+            Bitmap.createBitmap(bitmap, 0, bound.topPx, bitmap.width, bound.heightPx)
+          }
+          slice.asImageBitmap() to (slice.width.toFloat() / slice.height.toFloat().coerceAtLeast(1f))
+        }
+      }.getOrDefault(emptyList())
+    }
+  }
+
+  if (tiles.isEmpty()) {
+    if (!bitmap.isRecycled && bitmap.width > 0 && bitmap.height > 0) {
+      Image(
+        bitmap = bitmap.asImageBitmap(),
+        contentDescription = contentDescription,
+        contentScale = ContentScale.FillWidth,
+        modifier = modifier
+          .fillMaxWidth()
+          .aspectRatio(bitmap.width.toFloat() / bitmap.height.toFloat())
+      )
+    }
+  } else {
+    Column(modifier = modifier.fillMaxWidth()) {
+      for ((tile, aspect) in tiles) {
+        Image(
+          bitmap = tile,
+          contentDescription = contentDescription,
+          contentScale = ContentScale.FillWidth,
+          modifier = Modifier
+            .fillMaxWidth()
+            .aspectRatio(aspect)
+        )
+      }
+    }
+  }
+}
+
+/**
  * Renders a real comic page streamed live from AsuraComic, MangaMelon, MangaDex,
  * Browser DOM extraction, or local offline files.
  */
@@ -397,7 +525,8 @@ fun LiveWebComicPageItem(
 ) {
   val context = LocalContext.current
   val imageLoader = remember(context) { KuroHttpClient.getImageLoader(context) }
-  var retryTrigger by remember { mutableIntStateOf(0) }
+  var retryTrigger by remember(imageUrl) { mutableIntStateOf(0) }
+  var lastErrorDetail by remember(imageUrl, retryTrigger) { mutableStateOf<String?>(null) }
   var showBubbleDetail by remember { mutableStateOf(false) }
 
   val script = getPanelScript(
@@ -408,7 +537,7 @@ fun LiveWebComicPageItem(
     targetLang = targetLang
   )
 
-  val request = remember(imageUrl, retryTrigger, manga.sourceName, chapter.sourceUrl) {
+  val request = remember(imageUrl, retryTrigger, manga.sourceName, chapter.sourceUrl, manga.sourceUrl, isWebtoonMode) {
     val modelData: Any = if (imageUrl.startsWith("file://")) {
       java.io.File(imageUrl.removePrefix("file://"))
     } else {
@@ -417,30 +546,23 @@ fun LiveWebComicPageItem(
     val builder = ImageRequest.Builder(context)
       .data(modelData)
       .setParameter("retry", retryTrigger)
-      .crossfade(true)
+      .crossfade(false)
+      .allowHardware(false)
+      .precision(Precision.INEXACT)
 
-    if (imageUrl.startsWith("http")) {
-      val referer = when (manga.sourceName.uppercase()) {
-        "ASURA" -> when {
-          imageUrl.contains("mangadex", ignoreCase = true) -> "https://mangadex.org/"
-          imageUrl.contains("asuracomic", ignoreCase = true) -> "https://asuracomic.net/"
-          else -> "https://asurascans.com/"
-        }
-        "MANGAMELON" -> "https://mangamelon.com/"
-        "WEEBCENTRAL" -> "https://weebcentral.com/"
-        "ANIMEPLANET" -> "https://www.anime-planet.com/"
-        "MANGAPILL" -> "https://mangapill.com/"
-        "MANGADEX" -> "https://mangadex.org/"
-        else -> {
-          val src = chapter.sourceUrl ?: manga.sourceUrl
-          if (!src.isNullOrBlank() && src.startsWith("http")) {
-            Regex("""^(https?://[^/]+/?)""").find(src)?.groupValues?.get(1)
-          } else null
-        }
-      }
-      if (!referer.isNullOrBlank()) {
-        builder.addHeader("Referer", referer)
-      }
+    if (retryTrigger > 0) {
+      builder.memoryCachePolicy(CachePolicy.WRITE_ONLY)
+      builder.diskCachePolicy(CachePolicy.WRITE_ONLY)
+    }
+
+    val referer = resolveImageReferer(
+      imageUrl = imageUrl,
+      sourceName = manga.sourceName,
+      chapterSourceUrl = chapter.sourceUrl,
+      mangaSourceUrl = manga.sourceUrl
+    )
+    if (!referer.isNullOrBlank()) {
+      builder.addHeader("Referer", referer)
     }
     builder.build()
   }
@@ -459,6 +581,12 @@ fun LiveWebComicPageItem(
       contentDescription = "${manga.title} Page $pageNum",
       contentScale = if (isWebtoonMode) ContentScale.FillWidth else ContentScale.Fit,
       modifier = if (isWebtoonMode) Modifier.fillMaxWidth() else Modifier.fillMaxSize(),
+      onSuccess = { lastErrorDetail = null },
+      onError = { state ->
+        val raw = state.result.throwable.message?.trim()
+        lastErrorDetail = raw?.takeIf { it.isNotBlank() }?.take(72)
+          ?: state.result.throwable.javaClass.simpleName
+      },
       loading = {
         Box(
           modifier = Modifier
@@ -478,26 +606,36 @@ fun LiveWebComicPageItem(
           }
         }
       },
-      error = {
-        Box(
-          modifier = Modifier
-            .fillMaxWidth()
-            .height(280.dp)
-            .background(Color(0xFF1A1726))
-            .clickable { retryTrigger++ },
-          contentAlignment = Alignment.Center
-        ) {
-          Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.Refresh, contentDescription = "Retry Page", tint = CookieGold, modifier = Modifier.size(28.dp))
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-              text = "Page $pageNum could not load • Tap to retry",
-              color = Color.White.copy(alpha = 0.8f),
-              fontSize = 12.sp,
-              fontWeight = FontWeight.Medium
-            )
-          }
+      success = { state ->
+        val bmp = (state.result.drawable as? BitmapDrawable)?.bitmap
+        if (bmp != null && !bmp.isRecycled && (bmp.width <= 4 || bmp.height <= 4)) {
+          PageLoadErrorCard(
+            pageNum = pageNum,
+            detail = "Blank image (${bmp.width}x${bmp.height})",
+            onRetry = { retryTrigger++ }
+          )
+        } else if (isWebtoonMode && bmp != null && !bmp.isRecycled && bmp.height > MAX_SAFE_TILE_HEIGHT_PX) {
+          TiledWebtoonBitmap(
+            bitmap = bmp,
+            contentDescription = "${manga.title} Page $pageNum",
+            modifier = Modifier.fillMaxWidth()
+          )
+        } else if (isWebtoonMode && bmp != null && !bmp.isRecycled && bmp.width > 0 && bmp.height > 0) {
+          SubcomposeAsyncImageContent(
+            modifier = Modifier
+              .fillMaxWidth()
+              .aspectRatio(bmp.width.toFloat() / bmp.height.toFloat())
+          )
+        } else {
+          SubcomposeAsyncImageContent()
         }
+      },
+      error = {
+        PageLoadErrorCard(
+          pageNum = pageNum,
+          detail = lastErrorDetail,
+          onRetry = { retryTrigger++ }
+        )
       }
     )
 
@@ -584,6 +722,49 @@ fun LiveWebComicPageItem(
             )
           }
         }
+      }
+    }
+  }
+}
+
+@Composable
+private fun PageLoadErrorCard(
+  pageNum: Int,
+  detail: String?,
+  onRetry: () -> Unit
+) {
+  Box(
+    modifier = Modifier
+      .fillMaxWidth()
+      .height(280.dp)
+      .background(Color(0xFF1A1726))
+      .clickable { onRetry() },
+    contentAlignment = Alignment.Center
+  ) {
+    Column(
+      horizontalAlignment = Alignment.CenterHorizontally,
+      modifier = Modifier.padding(horizontal = 20.dp)
+    ) {
+      Icon(
+        Icons.Default.Refresh,
+        contentDescription = "Retry Page",
+        tint = CookieGold,
+        modifier = Modifier.size(28.dp)
+      )
+      Spacer(modifier = Modifier.height(6.dp))
+      Text(
+        text = "Page $pageNum could not load • Tap to retry",
+        color = Color.White.copy(alpha = 0.8f),
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium
+      )
+      if (!detail.isNullOrBlank()) {
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+          text = detail,
+          color = Color.White.copy(alpha = 0.5f),
+          fontSize = 10.sp
+        )
       }
     }
   }

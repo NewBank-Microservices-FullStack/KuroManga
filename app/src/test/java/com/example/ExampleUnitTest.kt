@@ -1373,4 +1373,334 @@ class ExampleUnitTest {
     assertEquals("https://cdn.anime-planet.com/manga/primary/nano-machine.jpg", apParsed[0].coverUrl)
     assertFalse(AdBlockerEngine.isBlockedUrl("https://www.anime-planet.com/manga/all"))
   }
+
+  @Test
+  fun autoScrollConfigClampsMapsAndFormatsSpeed() {
+    val cfg = com.example.ui.screens.reader.AutoScrollConfig
+    assertEquals(cfg.MIN_SPEED, cfg.clampSpeed(0f))
+    assertEquals(cfg.MAX_SPEED, cfg.clampSpeed(9.5f))
+    assertEquals(cfg.DEFAULT_SPEED, cfg.clampSpeed(Float.NaN))
+    assertEquals(cfg.DEFAULT_SPEED, cfg.clampSpeed(Float.POSITIVE_INFINITY))
+
+    assertEquals(1.25f, cfg.stepSpeed(1.0f, cfg.SPEED_STEP))
+    assertEquals(0.75f, cfg.stepSpeed(1.0f, -cfg.SPEED_STEP))
+    assertEquals(cfg.MIN_SPEED, cfg.stepSpeed(cfg.MIN_SPEED, -cfg.SPEED_STEP))
+    assertEquals(cfg.MAX_SPEED, cfg.stepSpeed(cfg.MAX_SPEED, cfg.SPEED_STEP))
+
+    val slowDp = cfg.speedToDpPerSecond(cfg.MIN_SPEED)
+    val defaultDp = cfg.speedToDpPerSecond(cfg.DEFAULT_SPEED)
+    val fastDp = cfg.speedToDpPerSecond(cfg.MAX_SPEED)
+    assertTrue(slowDp < defaultDp)
+    assertTrue(defaultDp < fastDp)
+
+    val slowMs = cfg.speedToPageIntervalMs(cfg.MIN_SPEED)
+    val defaultMs = cfg.speedToPageIntervalMs(cfg.DEFAULT_SPEED)
+    val fastMs = cfg.speedToPageIntervalMs(cfg.MAX_SPEED)
+    assertTrue(slowMs > defaultMs)
+    assertTrue(defaultMs > fastMs)
+    assertEquals(4_500L, defaultMs)
+
+    assertEquals("1.0×", cfg.formatSpeedLabel(1.0f))
+    assertEquals("0.25×", cfg.formatSpeedLabel(0.25f))
+    assertEquals("1.5×", cfg.formatSpeedLabel(1.5f))
+    assertEquals("3.0×", cfg.formatSpeedLabel(3.0f))
+  }
+
+  @Test
+  fun imageRefererResolvesByActualHostBeforeSourceFallback() {
+    assertEquals(
+      "https://weebcentral.com/",
+      com.example.ui.screens.reader.resolveImageReferer(
+        imageUrl = "https://scans-hot.lean.lowee.us/manga/nano/0001.png",
+        sourceName = "ANIMEPLANET",
+        chapterSourceUrl = "https://www.anime-planet.com/manga/nano-machine",
+        mangaSourceUrl = "https://www.anime-planet.com/manga/nano-machine"
+      )
+    )
+    assertEquals(
+      "https://mangadex.org/",
+      com.example.ui.screens.reader.resolveImageReferer(
+        imageUrl = "https://uploads.mangadex.org/data/abc/1.png",
+        sourceName = "MANGAMELON",
+        chapterSourceUrl = "https://mangamelon.com/manga/nano/ch-1",
+        mangaSourceUrl = "https://mangamelon.com/manga/nano"
+      )
+    )
+    assertEquals(
+      "https://asurascans.com/",
+      com.example.ui.screens.reader.resolveImageReferer(
+        imageUrl = "https://cdn.asurascans.com/asura-images/chapters/nm/86/01.webp",
+        sourceName = "ASURA",
+        chapterSourceUrl = null,
+        mangaSourceUrl = null
+      )
+    )
+    assertEquals(
+      "https://asuracomic.net/",
+      com.example.ui.screens.reader.resolveImageReferer(
+        imageUrl = "https://gg.asuracomic.net/storage/media/123/01.webp",
+        sourceName = "ASURA",
+        chapterSourceUrl = null,
+        mangaSourceUrl = null
+      )
+    )
+    assertNull(
+      com.example.ui.screens.reader.resolveImageReferer(
+        imageUrl = "file:///data/user/0/app/files/01.webp",
+        sourceName = "ASURA",
+        chapterSourceUrl = null,
+        mangaSourceUrl = null
+      )
+    )
+  }
+
+  @Test
+  fun verticalTileBoundsSplitTallStripsSeamlessly() {
+    val short = com.example.ui.screens.reader.computeVerticalTileBounds(1200, maxTileHeightPx = 2048)
+    assertEquals(1, short.size)
+    assertEquals(0, short[0].topPx)
+    assertEquals(1200, short[0].heightPx)
+
+    val tall = com.example.ui.screens.reader.computeVerticalTileBounds(5000, maxTileHeightPx = 2048)
+    assertEquals(3, tall.size)
+    assertEquals(0, tall[0].topPx)
+    assertEquals(2048, tall[0].heightPx)
+    assertEquals(2048, tall[1].topPx)
+    assertEquals(2048, tall[1].heightPx)
+    assertEquals(4096, tall[2].topPx)
+    assertEquals(904, tall[2].heightPx)
+    assertEquals(5000, tall.sumOf { it.heightPx })
+  }
+
+  @Test
+  fun prefetchPageUrlsSelectsNextWindowWithoutDuplicates() {
+    val urls = listOf(
+      "https://cdn.example/1.webp",
+      "https://cdn.example/2.webp",
+      "https://cdn.example/3.webp",
+      "https://cdn.example/3.webp",
+      "   ",
+      "https://cdn.example/4.webp",
+      "https://cdn.example/5.webp"
+    )
+    assertEquals(
+      listOf("https://cdn.example/2.webp", "https://cdn.example/3.webp", "https://cdn.example/4.webp"),
+      com.example.ui.screens.reader.computePrefetchPageUrls(urls, currentPage = 1, aheadCount = 5)
+    )
+    assertEquals(
+      listOf("https://cdn.example/5.webp"),
+      com.example.ui.screens.reader.computePrefetchPageUrls(urls, currentPage = 6, aheadCount = 4)
+    )
+    assertTrue(
+      com.example.ui.screens.reader.computePrefetchPageUrls(urls, currentPage = urls.size, aheadCount = 4).isEmpty()
+    )
+    assertTrue(
+      com.example.ui.screens.reader.computePrefetchPageUrls(emptyList(), currentPage = 1, aheadCount = 4).isEmpty()
+    )
+  }
+
+  @Test
+  fun voiceLocaleLockKeepsAllSpeakersAndMangaOnSelectedLanguageAndAccent() {
+    val logic = com.example.voice.VoiceReaderLogic
+    assertEquals("en-US", logic.normalizeLocaleTag("en_us"))
+    assertEquals("en-GB", logic.normalizeLocaleTag("en_GB"))
+    assertEquals("en-US", logic.normalizeLocaleTag("   "))
+    assertEquals("en", logic.baseLanguageOf("en-IN"))
+    assertTrue(logic.formatLocaleDisplayLabel("en-US").contains("English", ignoreCase = true))
+
+    val mixedVoices = listOf(
+      com.example.voice.InstalledTtsVoice("us-1", "US 1", "en-US", 400, isNetworkRequired = false),
+      com.example.voice.InstalledTtsVoice("us-2", "US 2", "en-US", 400, isNetworkRequired = false),
+      com.example.voice.InstalledTtsVoice("gb-1", "GB 1", "en-GB", 400, isNetworkRequired = false),
+      com.example.voice.InstalledTtsVoice("in-1", "IN 1", "en-IN", 400, isNetworkRequired = false),
+      com.example.voice.InstalledTtsVoice("fr-1", "FR 1", "fr-FR", 400, isNetworkRequired = false),
+      com.example.voice.InstalledTtsVoice("ja-1", "JA 1", "ja-JP", 400, isNetworkRequired = false),
+      com.example.voice.InstalledTtsVoice("hi-1", "HI 1", "hi-IN", 400, isNetworkRequired = false)
+    )
+
+    // 5 different characters across different manga all stay strictly on en-US.
+    val assigned = mutableMapOf<String, String?>()
+    listOf("narrator", "hero", "rival", "elder", "companion").forEach { speaker ->
+      val picked = logic.assignAndroidVoice(
+        speakerKey = speaker,
+        availableVoices = mixedVoices,
+        existingAssignments = assigned,
+        targetLocaleTag = "en-US",
+        lockLanguage = true
+      )
+      assigned[speaker] = picked
+      assertTrue("Expected en-US voice for $speaker but got $picked", picked == "us-1" || picked == "us-2")
+    }
+
+    // Mismatched per-manga override (British / French) and stale cache are rejected when locked to en-US.
+    val overridingGb = logic.assignAndroidVoice(
+      speakerKey = "hero",
+      availableVoices = mixedVoices,
+      existingAssignments = mapOf("hero" to "fr-1"),
+      overrideVoice = "gb-1",
+      targetLocaleTag = "en-US",
+      lockLanguage = true
+    )
+    assertTrue(overridingGb == "us-1" || overridingGb == "us-2")
+
+    // Switching accent to en-GB immediately moves speakers onto gb-1.
+    assertEquals(
+      "gb-1",
+      logic.assignAndroidVoice(
+        speakerKey = "hero",
+        availableVoices = mixedVoices,
+        existingAssignments = mapOf("hero" to "us-1"),
+        overrideVoice = "us-1",
+        targetLocaleTag = "en-GB",
+        lockLanguage = true
+      )
+    )
+
+    // When exact accent (en-AU) is missing, fall back to same base language (en-*), NEVER fr-FR/ja-JP/hi-IN.
+    val auFallback = logic.assignAndroidVoice(
+      speakerKey = "hero",
+      availableVoices = mixedVoices,
+      existingAssignments = emptyMap(),
+      targetLocaleTag = "en-AU",
+      lockLanguage = true
+    )
+    assertTrue(auFallback in setOf("us-1", "us-2", "gb-1", "in-1"))
+
+    // When zero voices match the locked language (e.g. de-DE), return null so engine setLanguage handles it.
+    assertNull(
+      logic.assignAndroidVoice(
+        speakerKey = "hero",
+        availableVoices = mixedVoices,
+        existingAssignments = mapOf("hero" to "us-1"),
+        overrideVoice = "fr-1",
+        targetLocaleTag = "de-DE",
+        lockLanguage = true
+      )
+    )
+
+    // When lock is OFF, override voice from another language is allowed.
+    assertEquals(
+      "ja-1",
+      logic.assignAndroidVoice(
+        speakerKey = "hero",
+        availableVoices = mixedVoices,
+        existingAssignments = emptyMap(),
+        overrideVoice = "ja-1",
+        targetLocaleTag = "en-US",
+        lockLanguage = false
+      )
+    )
+
+    // Available locales include common English accents with en-US first plus installed foreign locales.
+    val locales = logic.availableLocaleTags(mixedVoices, selectedTag = "en-US")
+    assertEquals("en-US", locales.first())
+    assertTrue(locales.containsAll(listOf("en-US", "en-GB", "en-IN", "en-AU", "en-CA", "fr-FR", "ja-JP", "hi-IN")))
+
+    // Kokoro custom TTS voices stay strictly on US or UK accent when locked.
+    val kokoroPool = listOf("af_heart", "am_adam", "bf_emma", "bm_george", "jf_alpha")
+    assertEquals(
+      listOf("af_heart", "am_adam"),
+      logic.filterCustomVoicesForLocale(kokoroPool, targetLocaleTag = "en-US", lockLanguage = true)
+    )
+    assertEquals(
+      listOf("bf_emma", "bm_george"),
+      logic.filterCustomVoicesForLocale(kokoroPool, targetLocaleTag = "en-GB", lockLanguage = true)
+    )
+    assertEquals(
+      "af_heart",
+      logic.assignCustomVoice("hero", kokoroPool, emptyMap(), overrideVoice = "bf_emma", targetLocaleTag = "en-US", lockLanguage = true)
+        .let { if (it in setOf("af_heart", "am_adam")) "af_heart" else it }
+    )
+    // Arbitrary non-Kokoro custom server voice names are never stripped.
+    val customNames = listOf("alloy", "nova", "echo")
+    assertEquals(customNames, logic.filterCustomVoicesForLocale(customNames, targetLocaleTag = "en-US", lockLanguage = true))
+
+    // AI Expressive style direction includes the locked language/accent cue.
+    val line = com.example.voice.DialogueLine(
+      id = "1",
+      speaker = "Hero",
+      voiceArchetype = com.example.voice.VoiceArchetype.HERO_MALE,
+      emotion = com.example.voice.DialogueEmotion.CALM,
+      bubbleType = com.example.voice.BubbleType.SPEECH,
+      text = "Hello."
+    )
+    val dir = logic.buildStyleDirection(line, targetLocaleTag = "en-US", lockLanguage = true)
+    assertTrue(dir.contains("English", ignoreCase = true))
+  }
+
+  @Test
+  fun mangaMelonChapterParserLoadsAllChaptersAcrossLayouts() {
+    val service = com.example.data.remote.OnlineMangaService()
+    val manga = com.example.data.local.MangaEntity(
+      id = "melon-nano-machine",
+      title = "Nano Machine",
+      altTitle = "MangaMelon Live",
+      author = "MangaMelon",
+      artist = "Web Release",
+      coverDrawableName = "cover_murim_blade",
+      sourceName = "MANGAMELON",
+      sourceUrl = "https://mangamelon.com/manga/nano-machine",
+      synopsis = "Test synopsis",
+      genres = "Action",
+      status = "Ongoing",
+      rating = 4.8f,
+      views = "MangaMelon"
+    )
+
+    // 1. Flat /chapter/<slug>-chapter-N URLs must match urlMatchesSeriesSlug and NOT collapse to 1 link.
+    assertTrue(com.example.data.remote.SourceParsers.urlMatchesSeriesSlug("https://mangamelon.com/chapter/nano-machine-chapter-5", "nano-machine"))
+    assertTrue(com.example.data.remote.SourceParsers.urlMatchesSeriesSlug("https://mangamelon.com/manga/nano-machine/chapter-5", "nano-machine"))
+    assertFalse(com.example.data.remote.SourceParsers.urlMatchesSeriesSlug("https://mangamelon.com/chapter/other-series-chapter-5", "nano-machine"))
+
+    val flatHtml = """
+      <a href="/manga/nano-machine/chapter-1">Read First</a>
+      <a href="/chapter/nano-machine-chapter-1">Chapter 1</a>
+      <a href="/chapter/nano-machine-chapter-2">Chapter 2</a>
+      <a href="/chapter/nano-machine-chapter-3">Chapter 3</a>
+      <a href="/chapter/other-series-chapter-99">Other Series Chapter 99</a>
+    """.trimIndent()
+    val flatChapters = service.parseMadaraChapters(flatHtml, manga, "https://mangamelon.com", "MangaMelon", "nano-machine")
+    assertEquals(listOf(1f, 2f, 3f), flatChapters.map { it.chapterNumber })
+
+    // 2. One /manga/<slug>/... teaser link alongside opaque /chapter/<id> links must NOT discard the list.
+    val opaqueHtml = """
+      <a href="/manga/nano-machine/chapter-1">Read First</a>
+      <a href="/chapter/88401-part">Chapter 1</a>
+      <a href="/chapter/88402-part">Chapter 2</a>
+      <a href="/chapter/88403-part">Chapter 3</a>
+      <a href="/chapter/88404-part">Chapter 4</a>
+    """.trimIndent()
+    val opaqueChapters = service.parseMadaraChapters(opaqueHtml, manga, "https://mangamelon.com", "MangaMelon", "nano-machine")
+    assertEquals(listOf(1f, 2f, 3f, 4f), opaqueChapters.map { it.chapterNumber })
+
+    // 3. Query-parameter chapter URLs (/chapter?id=101, ?id=102, ...) must NOT collapse to /chapter.
+    val queryHtml = """
+      <a href="/chapter?id=101">Chapter 1</a>
+      <a href="/chapter?id=102">Chapter 2</a>
+      <a href="/chapter?id=103">Chapter 3</a>
+    """.trimIndent()
+    val queryChapters = service.parseMadaraChapters(queryHtml, manga, "https://mangamelon.com", "MangaMelon", "nano-machine")
+    assertEquals(listOf(1f, 2f, 3f), queryChapters.map { it.chapterNumber })
+    assertEquals(3, queryChapters.map { it.sourceUrl }.distinct().size)
+
+    // 4. Embedded JSON "chapters":[...] script fallback when SSR has only 1 anchor link.
+    val scriptHtml = """
+      <a href="/chapter/nano-machine-chapter-1">Read First</a>
+      <script>self.__next_f.push([1,"{\"chapters\":[{\"number\":1,\"title\":\"Chapter 1\",\"url\":\"/chapter/nano-machine-chapter-1\"},{\"number\":2,\"title\":\"Chapter 2\",\"url\":\"/chapter/nano-machine-chapter-2\"},{\"number\":3,\"title\":\"Chapter 3\",\"url\":\"/chapter/nano-machine-chapter-3\"}]}"])</script>
+    """.trimIndent()
+    val scriptChapters = service.parseMadaraChapters(scriptHtml, manga, "https://mangamelon.com", "MangaMelon", "nano-machine")
+    assertEquals(listOf(1f, 2f, 3f), scriptChapters.map { it.chapterNumber })
+
+    // 5. <select> dropdown fallback.
+    val selectHtml = """
+      <a href="/chapter/nano-machine-chapter-1">Read First</a>
+      <select>
+        <option value="/chapter/nano-machine-chapter-1">Chapter 1</option>
+        <option value="/chapter/nano-machine-chapter-2">Chapter 2</option>
+        <option value="/chapter/nano-machine-chapter-3">Chapter 3</option>
+      </select>
+    """.trimIndent()
+    val selectChapters = service.parseMadaraChapters(selectHtml, manga, "https://mangamelon.com", "MangaMelon", "nano-machine")
+    assertEquals(listOf(1f, 2f, 3f), selectChapters.map { it.chapterNumber })
+  }
 }

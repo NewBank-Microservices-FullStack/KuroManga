@@ -232,6 +232,18 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
   private val _readerBrightness = MutableStateFlow(1.0f)
   val readerBrightness: StateFlow<Float> = _readerBrightness.asStateFlow()
 
+  private val _autoScrollEnabled = MutableStateFlow(false)
+  val autoScrollEnabled: StateFlow<Boolean> = _autoScrollEnabled.asStateFlow()
+
+  private val _autoScrollPlaying = MutableStateFlow(false)
+  val autoScrollPlaying: StateFlow<Boolean> = _autoScrollPlaying.asStateFlow()
+
+  private val _autoScrollSpeed = MutableStateFlow(1.0f)
+  val autoScrollSpeed: StateFlow<Float> = _autoScrollSpeed.asStateFlow()
+
+  private val _autoAdvanceChapter = MutableStateFlow(true)
+  val autoAdvanceChapter: StateFlow<Boolean> = _autoAdvanceChapter.asStateFlow()
+
   private val _pageTransitionStyle = MutableStateFlow(PageTransitionStyle.PAGE_CURL_3D)
   val pageTransitionStyle: StateFlow<PageTransitionStyle> = _pageTransitionStyle.asStateFlow()
 
@@ -1377,6 +1389,7 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun onReaderExit() {
     flushPendingProgressSave()
+    stopAutoScroll()
     voiceReaderController.stop()
   }
 
@@ -1537,6 +1550,48 @@ class MangaViewModel(application: Application) : AndroidViewModel(application) {
 
   fun setReaderBrightness(brightness: Float) {
     _readerBrightness.value = brightness
+  }
+
+  fun toggleAutoScroll() {
+    if (_autoScrollEnabled.value) {
+      stopAutoScroll()
+    } else {
+      _autoScrollEnabled.value = true
+      _autoScrollPlaying.value = true
+    }
+  }
+
+  fun setAutoScrollEnabled(enabled: Boolean) {
+    if (enabled) {
+      _autoScrollEnabled.value = true
+      _autoScrollPlaying.value = true
+    } else {
+      stopAutoScroll()
+    }
+  }
+
+  fun setAutoScrollPlaying(playing: Boolean) {
+    if (playing) {
+      _autoScrollEnabled.value = true
+    }
+    _autoScrollPlaying.value = playing
+  }
+
+  fun setAutoScrollSpeed(speed: Float) {
+    _autoScrollSpeed.value = if (speed.isFinite()) speed.coerceIn(0.25f, 3.0f) else 1.0f
+  }
+
+  fun stopAutoScroll() {
+    _autoScrollPlaying.value = false
+    _autoScrollEnabled.value = false
+  }
+
+  fun toggleAutoAdvanceChapter() {
+    _autoAdvanceChapter.value = !_autoAdvanceChapter.value
+  }
+
+  fun setAutoAdvanceChapter(enabled: Boolean) {
+    _autoAdvanceChapter.value = enabled
   }
 
   fun setPageTransitionStyle(style: PageTransitionStyle) {

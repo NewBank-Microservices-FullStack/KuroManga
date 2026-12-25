@@ -13,8 +13,10 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.MutatePriority
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,8 +81,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -116,6 +120,8 @@ import com.example.data.remote.ChapterFetchFailure
 import com.example.ui.MangaViewModel
 import com.example.ui.components.ChapterVerifyDialog
 import com.example.ui.components.GenreChip
+import com.example.ui.screens.reader.AutoScrollConfig
+import com.example.ui.screens.reader.AutoScrollFloatingDock
 import com.example.ui.screens.reader.LiveWebComicPageItem
 import com.example.ui.screens.reader.MangaPanelItem
 import com.example.ui.screens.reader.ReaderBottomBar
@@ -123,6 +129,7 @@ import com.example.ui.screens.reader.ReaderSettingsSheetContent
 import com.example.ui.screens.reader.ReaderTopBar
 import com.example.ui.screens.reader.VoiceCaptionMiniPlayer
 import com.example.ui.screens.reader.VoiceReaderSettingsSheetContent
+import com.example.ui.screens.reader.enqueueUpcomingPagePrefetch
 import com.example.ui.screens.reader.smoothPageTransition
 import com.example.ui.theme.CookieGold
 import com.example.ui.theme.CookieSurfaceVariantDark
@@ -137,8 +144,10 @@ import com.example.voice.AndroidTtsManager
 import com.example.voice.DialogueSourceMode
 import com.example.voice.FreeVoiceProviders
 import com.example.voice.VoiceEngineMode
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -174,10 +183,18 @@ fun ReaderScreen(
   val readerStatusMessage by viewModel.readerStatusMessage.collectAsStateWithLifecycle()
   val isSwitchingServer by viewModel.isSwitchingServer.collectAsStateWithLifecycle()
   val voiceState by viewModel.voiceReaderState.collectAsStateWithLifecycle()
+  val autoScrollEnabled by viewModel.autoScrollEnabled.collectAsStateWithLifecycle()
+  val autoScrollPlaying by viewModel.autoScrollPlaying.collectAsStateWithLifecycle()
+  val autoScrollSpeed by viewModel.autoScrollSpeed.collectAsStateWithLifecycle()
+  val autoAdvanceChapter by viewModel.autoAdvanceChapter.collectAsStateWithLifecycle()
+  val hasNextChapter by viewModel.hasNextChapter.collectAsStateWithLifecycle()
 
   var showControls by remember { mutableStateOf(true) }
   var showSettingsSheet by remember { mutableStateOf(false) }
   var showVoiceSheet by remember { mutableStateOf(false) }
+  var autoScrollDockExpanded by remember { mutableStateOf(true) }
+  var autoScrollReachedEnd by remember { mutableStateOf(false) }
+  var autoAdvanceCountdownSec by remember { mutableStateOf<Int?>(null) }
 
   val context = LocalContext.current
 
@@ -297,6 +314,67 @@ fun ReaderScreen(
   }
 
   val restoreKey = "${currentChapter.id}:$readerOpenToken:${readerMode.name}"
+  val effectiveAutoScrollPlaying = autoScrollEnabled &&
+    autoScrollPlaying &&
+    arePagesReady &&
+    !showSettingsSheet &&
+    !showVoiceSheet &&
+    !isPageErrorState &&
+    !isLoadingPages
+
+  LaunchedEffect(restoreKey) {
+    autoScrollReachedEnd = false
+    autoAdvanceCountdownSec = null
+  }
+
+  // Gently prefetch the next 4 upcoming pages into Coil's cache as the user scrolls or turns pages
+  val prefetchedPageUrls = remember(currentChapter.id, activePageUrls) { mutableSetOf<String>() }
+  LaunchedEffect(arePagesReady, currentChapter.id, activePageUrls, currentPage) {
+    if (!arePagesReady || activePageUrls.isEmpty()) return@LaunchedEffect
+    enqueueUpcomingPagePrefetch(
+      context = context,
+      pageUrls = activePageUrls,
+      currentPage = currentPage,
+      manga = currentManga,
+      chapter = currentChapter,
+      alreadyPrefetched = prefetchedPageUrls
+    )
+  }
+
+  // Cancellable 3-second countdown before auto-advancing into the next chapter
+  LaunchedEffect(
+    autoAdvanceCountdownSec,
+    autoScrollEnabled,
+    autoAdvanceChapter,
+    hasNextChapter,
+    showSettingsSheet,
+    showVoiceSheet,
+    restoreKey
+  ) {
+    val sec = autoAdvanceCountdownSec ?: return@LaunchedEffect
+    if (!autoScrollEnabled || !autoAdvanceChapter || !hasNextChapter) {
+      autoAdvanceCountdownSec = null
+      return@LaunchedEffect
+    }
+    if (showSettingsSheet || showVoiceSheet) return@LaunchedEffect
+    if (sec <= 0) {
+      autoAdvanceCountdownSec = null
+      autoScrollReachedEnd = false
+      viewModel.nextChapter()
+      viewModel.setAutoScrollPlaying(true)
+    } else {
+      delay(1_000L)
+      autoAdvanceCountdownSec = sec - 1
+    }
+  }
+
+  val handleAutoScrollReachedEnd: () -> Unit = {
+    autoScrollReachedEnd = true
+    viewModel.setAutoScrollPlaying(false)
+    if (autoAdvanceChapter && hasNextChapter) {
+      autoAdvanceCountdownSec = 3
+    }
+  }
 
   Box(
     modifier = modifier
@@ -563,6 +641,13 @@ fun ReaderScreen(
           targetRestorePage = currentPage,
           arePagesReady = arePagesReady,
           seekRequest = seekRequest,
+          isAutoScrollPlaying = effectiveAutoScrollPlaying,
+          autoScrollSpeed = autoScrollSpeed,
+          onUserDragPause = {
+            autoAdvanceCountdownSec = null
+            viewModel.setAutoScrollPlaying(false)
+          },
+          onAutoScrollReachedEnd = handleAutoScrollReachedEnd,
           textColor = textColor,
           isTranslationActive = isTranslationActive,
           targetLang = targetLang,
@@ -585,6 +670,13 @@ fun ReaderScreen(
             targetRestorePage = currentPage,
             arePagesReady = arePagesReady,
             seekRequest = seekRequest,
+            isAutoScrollPlaying = effectiveAutoScrollPlaying,
+            autoScrollSpeed = autoScrollSpeed,
+            onUserDragPause = {
+              autoAdvanceCountdownSec = null
+              viewModel.setAutoScrollPlaying(false)
+            },
+            onAutoScrollReachedEnd = handleAutoScrollReachedEnd,
             transitionStyle = transitionStyle,
             isTranslationActive = isTranslationActive,
             targetLang = targetLang,
@@ -610,6 +702,13 @@ fun ReaderScreen(
             targetRestorePage = currentPage,
             arePagesReady = arePagesReady,
             seekRequest = seekRequest,
+            isAutoScrollPlaying = effectiveAutoScrollPlaying,
+            autoScrollSpeed = autoScrollSpeed,
+            onUserDragPause = {
+              autoAdvanceCountdownSec = null
+              viewModel.setAutoScrollPlaying(false)
+            },
+            onAutoScrollReachedEnd = handleAutoScrollReachedEnd,
             transitionStyle = transitionStyle,
             isTranslationActive = isTranslationActive,
             targetLang = targetLang,
@@ -661,9 +760,56 @@ fun ReaderScreen(
       )
     }
 
+    // Floating Auto Page Scroller Dock
+    val showAutoScrollDock = autoScrollEnabled && !isPageErrorState
+    val autoScrollBottomOffset by animateDpAsState(
+      targetValue = if (showControls) 154.dp else 14.dp,
+      label = "auto_scroll_dock_offset"
+    )
+    AnimatedVisibility(
+      visible = showAutoScrollDock,
+      enter = fadeIn() + slideInVertically { it / 2 },
+      exit = fadeOut() + slideOutVertically { it / 2 },
+      modifier = Modifier
+        .align(Alignment.BottomCenter)
+        .navigationBarsPadding()
+        .padding(bottom = autoScrollBottomOffset)
+    ) {
+      AutoScrollFloatingDock(
+        isPlaying = autoScrollPlaying,
+        isPagedMode = readerMode != ReaderMode.WEBTOON,
+        reachedEnd = autoScrollReachedEnd,
+        speed = autoScrollSpeed,
+        expanded = autoScrollDockExpanded,
+        autoAdvanceCountdownSec = autoAdvanceCountdownSec,
+        onTogglePlayPause = {
+          if (autoAdvanceCountdownSec != null) {
+            autoAdvanceCountdownSec = null
+          } else if (autoScrollPlaying) {
+            viewModel.setAutoScrollPlaying(false)
+          } else {
+            autoScrollReachedEnd = false
+            viewModel.setAutoScrollPlaying(true)
+          }
+        },
+        onSpeedChange = { viewModel.setAutoScrollSpeed(it) },
+        onToggleExpanded = { autoScrollDockExpanded = !autoScrollDockExpanded },
+        onClose = {
+          autoAdvanceCountdownSec = null
+          autoScrollReachedEnd = false
+          viewModel.stopAutoScroll()
+        }
+      )
+    }
+
     // Floating Voice Reader Caption & Mini-Player Dock
+    val captionBottomTarget = when {
+      showAutoScrollDock -> autoScrollBottomOffset + if (autoScrollDockExpanded) 136.dp else 72.dp
+      showControls -> 144.dp
+      else -> 14.dp
+    }
     val captionBottomOffset by animateDpAsState(
-      targetValue = if (showControls) 144.dp else 14.dp,
+      targetValue = captionBottomTarget,
       label = "voice_caption_offset"
     )
     AnimatedVisibility(
@@ -691,7 +837,7 @@ fun ReaderScreen(
       )
     }
 
-    // Bottom Bar (Page slider, Chapter nav, Turn buttons, Transition pill)
+    // Bottom Bar (Page slider, Auto-Scroll toggle, Chapter nav, Turn buttons, Transition pill)
     AnimatedVisibility(
       visible = showControls && !isPageErrorState,
       enter = fadeIn() + slideInVertically { it },
@@ -720,7 +866,19 @@ fun ReaderScreen(
         },
         onPrevChapter = { viewModel.prevChapter() },
         onNextChapter = { viewModel.nextChapter() },
-        currentChapterNum = currentChapter.chapterNumber
+        currentChapterNum = currentChapter.chapterNumber,
+        isAutoScrollEnabled = autoScrollEnabled,
+        isAutoScrollPlaying = autoScrollPlaying,
+        autoScrollSpeed = autoScrollSpeed,
+        onToggleAutoScroll = {
+          if (!autoScrollEnabled) {
+            autoScrollReachedEnd = false
+            autoScrollDockExpanded = true
+            showControls = false
+            hasAutoHiddenOnce = true
+          }
+          viewModel.toggleAutoScroll()
+        }
       )
     }
 
@@ -789,6 +947,24 @@ fun ReaderScreen(
         onBrightnessChange = { viewModel.setReaderBrightness(it) },
         onTargetLangSelect = { viewModel.setTargetTranslationLang(it) },
         onToggleTranslation = { viewModel.toggleTranslationOverlay() },
+        isAutoScrollEnabled = autoScrollEnabled,
+        autoScrollSpeed = autoScrollSpeed,
+        autoAdvanceChapter = autoAdvanceChapter,
+        onToggleAutoScroll = {
+          if (!autoScrollEnabled) {
+            autoAdvanceCountdownSec = null
+            autoScrollReachedEnd = false
+            autoScrollDockExpanded = true
+          }
+          viewModel.toggleAutoScroll()
+        },
+        onAutoScrollSpeedChange = { viewModel.setAutoScrollSpeed(it) },
+        onToggleAutoAdvanceChapter = {
+          if (autoAdvanceChapter) {
+            autoAdvanceCountdownSec = null
+          }
+          viewModel.toggleAutoAdvanceChapter()
+        },
         onOpenVoiceSettings = {
           showSettingsSheet = false
           viewModel.ensureVoiceTtsInitialized()
@@ -918,6 +1094,10 @@ private fun WebtoonContinuousReader(
   targetRestorePage: Int,
   arePagesReady: Boolean,
   seekRequest: ReaderSeekRequest?,
+  isAutoScrollPlaying: Boolean,
+  autoScrollSpeed: Float,
+  onUserDragPause: () -> Unit,
+  onAutoScrollReachedEnd: () -> Unit,
   textColor: Color,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
@@ -927,6 +1107,11 @@ private fun WebtoonContinuousReader(
   onNextChapter: () -> Unit
 ) {
   val listState = rememberLazyListState()
+  val density = LocalDensity.current.density
+  val currentSpeed by rememberUpdatedState(autoScrollSpeed)
+  val currentIsAutoScrolling by rememberUpdatedState(isAutoScrollPlaying)
+  val currentOnUserDragPause by rememberUpdatedState(onUserDragPause)
+  val currentOnReachedEnd by rememberUpdatedState(onAutoScrollReachedEnd)
   var hasRestored by remember(restoreKey) { mutableStateOf(false) }
   var isProgrammaticSeeking by remember(restoreKey) { mutableStateOf(false) }
   var lastHandledSeekToken by remember(restoreKey) { mutableStateOf(-1L) }
@@ -973,6 +1158,45 @@ private fun WebtoonContinuousReader(
       }
     } finally {
       isProgrammaticSeeking = false
+    }
+  }
+
+  // Pause auto-scroll cleanly if user begins manually dragging
+  LaunchedEffect(listState) {
+    listState.interactionSource.interactions.collect { interaction ->
+      if (interaction is DragInteraction.Start && currentIsAutoScrolling) {
+        currentOnUserDragPause()
+      }
+    }
+  }
+
+  // Smooth frame-paced vertical auto-scrolling (speed updates live without restarting loop)
+  LaunchedEffect(isAutoScrollPlaying, restoreKey, arePagesReady, hasRestored, isProgrammaticSeeking) {
+    if (!isAutoScrollPlaying || !arePagesReady || !hasRestored || isProgrammaticSeeking) return@LaunchedEffect
+    if (!listState.canScrollForward) {
+      currentOnReachedEnd()
+      return@LaunchedEffect
+    }
+    listState.scroll(MutatePriority.Default) {
+      var lastFrameNanos = 0L
+      while (currentCoroutineContext().isActive) {
+        if (!listState.canScrollForward) {
+          currentOnReachedEnd()
+          break
+        }
+        val frameDtSec = withFrameNanos { now ->
+          val dt = if (lastFrameNanos == 0L) 0f else ((now - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+          lastFrameNanos = now
+          dt
+        }
+        if (frameDtSec <= 0f) continue
+        val deltaPx = AutoScrollConfig.speedToDpPerSecond(currentSpeed) * density * frameDtSec
+        val consumed = scrollBy(deltaPx)
+        if (consumed <= 0f && !listState.canScrollForward) {
+          currentOnReachedEnd()
+          break
+        }
+      }
     }
   }
 
@@ -1040,7 +1264,10 @@ private fun WebtoonContinuousReader(
 
     // Streamed Live Web Comic Pages OR Local Offline Panels (page p -> index p)
     if (pageUrls.isNotEmpty()) {
-      items(pageUrls.size) { pageIndex ->
+      items(
+        count = pageUrls.size,
+        key = { pageIndex -> "${chapter.id}:$pageIndex:${pageUrls[pageIndex]}" }
+      ) { pageIndex ->
         val pageNum = pageIndex + 1
         LiveWebComicPageItem(
           imageUrl = pageUrls[pageIndex],
@@ -1127,6 +1354,10 @@ private fun HorizontalPagerReader(
   targetRestorePage: Int,
   arePagesReady: Boolean,
   seekRequest: ReaderSeekRequest?,
+  isAutoScrollPlaying: Boolean,
+  autoScrollSpeed: Float,
+  onUserDragPause: () -> Unit,
+  onAutoScrollReachedEnd: () -> Unit,
   transitionStyle: PageTransitionStyle,
   isTranslationActive: Boolean,
   targetLang: TargetLanguage,
@@ -1145,6 +1376,10 @@ private fun HorizontalPagerReader(
 
   val density = LocalDensity.current.density
   val coroutineScope = rememberCoroutineScope()
+  val currentSpeed by rememberUpdatedState(autoScrollSpeed)
+  val currentIsAutoScrolling by rememberUpdatedState(isAutoScrollPlaying)
+  val currentOnUserDragPause by rememberUpdatedState(onUserDragPause)
+  val currentOnReachedEnd by rememberUpdatedState(onAutoScrollReachedEnd)
   var hasRestored by remember(restoreKey) { mutableStateOf(false) }
   var isProgrammaticSeeking by remember(restoreKey) { mutableStateOf(false) }
   var lastHandledSeekToken by remember(restoreKey) { mutableStateOf(-1L) }
@@ -1179,6 +1414,38 @@ private fun HorizontalPagerReader(
       }
     } finally {
       isProgrammaticSeeking = false
+    }
+  }
+
+  // Pause auto-turn cleanly if user manually swipes
+  LaunchedEffect(pagerState) {
+    pagerState.interactionSource.interactions.collect { interaction ->
+      if (interaction is DragInteraction.Start && currentIsAutoScrolling) {
+        currentOnUserDragPause()
+      }
+    }
+  }
+
+  // Timed automatic page turning in RTL / LTR modes (responds live to speed slider changes)
+  LaunchedEffect(isAutoScrollPlaying, restoreKey, arePagesReady, hasRestored, isProgrammaticSeeking, safeCount) {
+    if (!isAutoScrollPlaying || !arePagesReady || !hasRestored || isProgrammaticSeeking) return@LaunchedEffect
+    while (currentCoroutineContext().isActive) {
+      if (pagerState.currentPage >= safeCount - 1) {
+        currentOnReachedEnd()
+        break
+      }
+      var elapsedMs = 0L
+      while (currentCoroutineContext().isActive && elapsedMs < AutoScrollConfig.speedToPageIntervalMs(currentSpeed)) {
+        delay(100L)
+        elapsedMs += 100L
+      }
+      if (!currentCoroutineContext().isActive) break
+      if (pagerState.currentPage < safeCount - 1) {
+        pagerState.animateScrollToPage(pagerState.currentPage + 1)
+      } else {
+        currentOnReachedEnd()
+        break
+      }
     }
   }
 

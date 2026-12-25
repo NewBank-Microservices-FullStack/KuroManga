@@ -72,6 +72,7 @@ import com.example.voice.DialogueSourceMode
 import com.example.voice.FreeVoiceProviders
 import com.example.voice.InstalledTtsEngine
 import com.example.voice.InstalledTtsVoice
+import com.example.voice.VoiceReaderLogic
 
 @Composable
 fun DialogueSourceSelector(
@@ -152,6 +153,8 @@ fun OfflineVoicesOverviewCard(
   offlineVoiceCount: Int,
   onlineVoiceCount: Int,
   installedVoices: List<InstalledTtsVoice>,
+  selectedLocaleTag: String = VoiceReaderLogic.DEFAULT_VOICE_LOCALE_TAG,
+  lockVoiceLanguage: Boolean = true,
   onDownloadOfflineVoices: () -> Unit,
   onOpenSystemTtsSettings: () -> Unit,
   onPreviewVoice: (InstalledTtsVoice) -> Unit
@@ -286,6 +289,8 @@ fun OfflineVoicesOverviewCard(
     InstalledVoicesBrowserDialog(
       engineLabel = activeEngineLabel,
       voices = installedVoices,
+      selectedLocaleTag = selectedLocaleTag,
+      lockVoiceLanguage = lockVoiceLanguage,
       onPreview = onPreviewVoice,
       onDownloadMore = {
         showBrowserDialog = false
@@ -300,14 +305,21 @@ fun OfflineVoicesOverviewCard(
 private fun InstalledVoicesBrowserDialog(
   engineLabel: String,
   voices: List<InstalledTtsVoice>,
+  selectedLocaleTag: String,
+  lockVoiceLanguage: Boolean,
   onPreview: (InstalledTtsVoice) -> Unit,
   onDownloadMore: () -> Unit,
   onDismiss: () -> Unit
 ) {
   var offlineOnly by remember { mutableStateOf(true) }
-  val filtered = remember(voices, offlineOnly) {
-    val subset = if (offlineOnly) voices.filterNot { it.isNetworkRequired } else voices
-    subset
+  var localeOnly by remember(lockVoiceLanguage) { mutableStateOf(lockVoiceLanguage) }
+  val filtered = remember(voices, offlineOnly, localeOnly, selectedLocaleTag) {
+    val localePool = VoiceReaderLogic.filterVoicesForLocale(
+      availableVoices = voices,
+      targetLocaleTag = selectedLocaleTag,
+      lockLanguage = localeOnly
+    )
+    if (offlineOnly) localePool.filterNot { it.isNetworkRequired } else localePool
   }
 
   AlertDialog(
@@ -331,6 +343,7 @@ private fun InstalledVoicesBrowserDialog(
     text = {
       Column(modifier = Modifier.fillMaxWidth()) {
         Row(
+          modifier = Modifier.horizontalScroll(rememberScrollState()),
           verticalAlignment = Alignment.CenterVertically,
           horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
@@ -342,6 +355,24 @@ private fun InstalledVoicesBrowserDialog(
               selectedContainerColor = MaterialTheme.colorScheme.primary,
               selectedLabelColor = MaterialTheme.colorScheme.onPrimary
             )
+          )
+          FilterChip(
+            selected = localeOnly,
+            onClick = { localeOnly = !localeOnly },
+            label = {
+              Text(
+                if (localeOnly) {
+                  VoiceReaderLogic.normalizeLocaleTag(selectedLocaleTag)
+                } else {
+                  stringResource(R.string.voice_language_all_languages)
+                }
+              )
+            },
+            colors = FilterChipDefaults.filterChipColors(
+              selectedContainerColor = MaterialTheme.colorScheme.primary,
+              selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+            ),
+            modifier = Modifier.testTag("voice_browser_locale_chip")
           )
           Text(
             text = "${filtered.size} shown",

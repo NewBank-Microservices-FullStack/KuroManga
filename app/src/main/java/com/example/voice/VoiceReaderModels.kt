@@ -176,7 +176,9 @@ data class VoiceReaderSettings(
   val emotionIntensity: Float = 0.85f,
   val autoTurnPage: Boolean = true,
   val autoNextChapter: Boolean = true,
-  val scrollToBubble: Boolean = true
+  val scrollToBubble: Boolean = true,
+  val voiceLocaleTag: String = VoiceReaderLogic.DEFAULT_VOICE_LOCALE_TAG,
+  val lockVoiceLanguage: Boolean = true
 )
 
 data class ProsodyParams(
@@ -259,6 +261,18 @@ data class VoiceReaderUiState(
  * and deterministic multi-speaker voice casting.
  */
 object VoiceReaderLogic {
+
+  const val DEFAULT_VOICE_LOCALE_TAG = "en-US"
+
+  val COMMON_VOICE_LOCALE_TAGS: List<String> = listOf(
+    "en-US",
+    "en-GB",
+    "en-IN",
+    "en-AU",
+    "en-CA"
+  )
+
+  private val KOKORO_VOICE_REGEX = Regex("^[a-z][fm]_[a-z0-9_]+$")
 
   val PREBUILT_AI_VOICES: List<AiVoicePreset> = listOf(
     AiVoicePreset("Puck", "Upbeat", VoiceArchetype.HERO_MALE),
@@ -358,7 +372,132 @@ object VoiceReaderLogic {
     )
   }
 
-  fun buildStyleDirection(line: DialogueLine): String {
+  fun normalizeLocaleTag(tag: String?): String {
+    val raw = tag?.trim()?.replace('_', '-').orEmpty()
+    if (raw.isEmpty()) return DEFAULT_VOICE_LOCALE_TAG
+    val parsed = Locale.forLanguageTag(raw)
+    val canonical = parsed.toLanguageTag()
+    if (canonical.isNotBlank() && !canonical.equals("und", ignoreCase = true)) {
+      return canonical
+    }
+    return raw
+  }
+
+  fun baseLanguageOf(tag: String?): String {
+    return normalizeLocaleTag(tag).substringBefore('-').lowercase(Locale.US)
+  }
+
+  fun formatLocaleDisplayLabel(localeTag: String): String {
+    val canonical = normalizeLocaleTag(localeTag)
+    val locale = Locale.forLanguageTag(canonical)
+    val display = locale.getDisplayName(Locale.getDefault()).trim()
+    return if (display.isNotEmpty() && !display.equals("und", ignoreCase = true)) {
+      display.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
+    } else {
+      canonical
+    }
+  }
+
+  fun availableLocaleTags(
+    availableVoices: List<InstalledTtsVoice>,
+    selectedTag: String = DEFAULT_VOICE_LOCALE_TAG
+  ): List<String> {
+    val canonicalSelected = normalizeLocaleTag(selectedTag)
+    val commonOrder = COMMON_VOICE_LOCALE_TAGS.withIndex().associate { it.value.lowercase(Locale.US) to it.index }
+    val all = linkedSetOf<String>()
+    COMMON_VOICE_LOCALE_TAGS.forEach { all.add(normalizeLocaleTag(it)) }
+    all.add(canonicalSelected)
+    availableVoices.forEach { voice ->
+      if (voice.localeTag.isNotBlank()) {
+        all.add(normalizeLocaleTag(voice.localeTag))
+      }
+    }
+    return all.sortedWith(
+      compareBy<String> { tag ->
+        val lower = tag.lowercase(Locale.US)
+        when {
+          commonOrder.containsKey(lower) -> 0
+          baseLanguageOf(tag) == "en" -> 1
+          else -> 2
+        }
+      }
+        .thenBy { commonOrder[it.lowercase(Locale.US)] ?: Int.MAX_VALUE }
+        .thenBy { formatLocaleDisplayLabel(it).lowercase(Locale.US) }
+    )
+  }
+
+  fun filterVoicesForLocale(
+    availableVoices: List<InstalledTtsVoice>,
+    targetLocaleTag: String? = DEFAULT_VOICE_LOCALE_TAG,
+    lockLanguage: Boolean = true
+  ): List<InstalledTtsVoice> {
+    if (!lockLanguage || availableVoices.isEmpty()) return availableVoices
+    val canonicalTarget = normalizeLocaleTag(targetLocaleTag)
+    val exact = availableVoices.filter {
+      normalizeLocaleTag(it.localeTag).equals(canonicalTarget, ignoreCase = true)
+    }
+    if (exact.isNotEmpty()) return exact
+
+    val targetLang = baseLanguageOf(canonicalTarget)
+    return availableVoices.filter { baseLanguageOf(it.localeTag) == targetLang }
+  }
+
+  fun hasExactLocaleVoice(
+    availableVoices: List<InstalledTtsVoice>,
+    targetLocaleTag: String?
+  ): Boolean {
+    val canonicalTarget = normalizeLocaleTag(targetLocaleTag)
+    return availableVoices.any {
+      normalizeLocaleTag(it.localeTag).equals(canonicalTarget, ignoreCase = true)
+    }
+  }
+
+  fun filterCustomVoicesForLocale(
+    voicePool: List<String>,
+    targetLocaleTag: String? = DEFAULT_VOICE_LOCALE_TAG,
+    lockLanguage: Boolean = true
+  ): List<String> {
+    val cleanPool = voicePool.map { it.trim() }.filter { it.isNotEmpty() }.distinct().ifEmpty { listOf("alloy") }
+    if (!lockLanguage) return cleanPool
+    val kokoroVoices = cleanPool.filter { KOKORO_VOICE_REGEX.matches(it.lowercase(Locale.US)) }
+    if (kokoroVoices.size < 2) return cleanPool
+
+    val canonicalTarget = normalizeLocaleTag(targetLocaleTag)
+    val lang = baseLanguageOf(canonicalTarget)
+    val region = canonicalTarget.substringAfter('-', "").uppercase(Locale.US)
+    val preferredPrefix: Char? = when (lang) {
+      "en" -> when (region) {
+        "GB", "UK", "AU", "NZ", "IE" -> 'b'
+        else -> 'a'
+      }
+      "ja" -> 'j'
+      "zh" -> 'z'
+      "es" -> 'e'
+      "fr" -> 'f'
+      "hi" -> 'h'
+      "it" -> 'i'
+      "pt" -> 'p'
+      else -> null
+    }
+    if (preferredPrefix != null) {
+      val exactAccent = kokoroVoices.filter { it.lowercase(Locale.US).startsWith(preferredPrefix) }
+      if (exactAccent.isNotEmpty()) return exactAccent
+    }
+    if (lang == "en") {
+      val anyEnglish = kokoroVoices.filter {
+        val first = it.lowercase(Locale.US).firstOrNull()
+        first == 'a' || first == 'b'
+      }
+      if (anyEnglish.isNotEmpty()) return anyEnglish
+    }
+    return cleanPool
+  }
+
+  fun buildStyleDirection(
+    line: DialogueLine,
+    targetLocaleTag: String? = null,
+    lockLanguage: Boolean = false
+  ): String {
     val custom = line.styleHint.trim()
     val bubbleCue = when (line.bubbleType) {
       BubbleType.THOUGHT -> "internal monologue, soft and intimate"
@@ -366,7 +505,12 @@ object VoiceReaderLogic {
       BubbleType.SHOUT -> "loud, dramatic shout"
       BubbleType.SPEECH -> ""
     }
-    return listOf(line.emotion.styleDirection, bubbleCue, custom)
+    val languageCue = if (lockLanguage && !targetLocaleTag.isNullOrBlank()) {
+      "speak strictly in ${formatLocaleDisplayLabel(targetLocaleTag)} accent"
+    } else {
+      ""
+    }
+    return listOf(languageCue, line.emotion.styleDirection, bubbleCue, custom)
       .filter { it.isNotBlank() }
       .distinct()
       .joinToString(", ")
@@ -404,19 +548,28 @@ object VoiceReaderLogic {
     speakerKey: String,
     availableVoices: List<InstalledTtsVoice>,
     existingAssignments: Map<String, String?>,
-    overrideVoice: String? = null
+    overrideVoice: String? = null,
+    targetLocaleTag: String? = DEFAULT_VOICE_LOCALE_TAG,
+    lockLanguage: Boolean = true
   ): String? {
     if (availableVoices.isEmpty()) return null
-    if (!overrideVoice.isNullOrBlank() && availableVoices.any { it.name == overrideVoice }) {
+    val eligibleVoices = filterVoicesForLocale(
+      availableVoices = availableVoices,
+      targetLocaleTag = targetLocaleTag,
+      lockLanguage = lockLanguage
+    )
+    if (eligibleVoices.isEmpty()) return null
+
+    if (!overrideVoice.isNullOrBlank() && eligibleVoices.any { it.name == overrideVoice }) {
       return overrideVoice
     }
     existingAssignments[speakerKey]?.let { cached ->
-      if (availableVoices.any { it.name == cached }) return cached
+      if (eligibleVoices.any { it.name == cached }) return cached
     }
 
     val used = existingAssignments.values.filterNotNull().toSet()
-    val localVoices = availableVoices.filterNot { it.isNetworkRequired }
-    val pool = if (localVoices.isNotEmpty()) localVoices else availableVoices
+    val localVoices = eligibleVoices.filterNot { it.isNetworkRequired }
+    val pool = if (localVoices.isNotEmpty()) localVoices else eligibleVoices
     val unused = pool.filterNot { it.name in used }
     val candidates = if (unused.isNotEmpty()) unused else pool
     return candidates[abs(speakerKey.hashCode()) % candidates.size].name
@@ -426,9 +579,15 @@ object VoiceReaderLogic {
     speakerKey: String,
     voicePool: List<String>,
     existingAssignments: Map<String, String>,
-    overrideVoice: String? = null
+    overrideVoice: String? = null,
+    targetLocaleTag: String? = DEFAULT_VOICE_LOCALE_TAG,
+    lockLanguage: Boolean = true
   ): String {
-    val cleanPool = voicePool.map { it.trim() }.filter { it.isNotEmpty() }.distinct().ifEmpty { listOf("alloy") }
+    val cleanPool = filterCustomVoicesForLocale(
+      voicePool = voicePool,
+      targetLocaleTag = targetLocaleTag,
+      lockLanguage = lockLanguage
+    )
     if (!overrideVoice.isNullOrBlank() && overrideVoice in cleanPool) {
       return overrideVoice
     }

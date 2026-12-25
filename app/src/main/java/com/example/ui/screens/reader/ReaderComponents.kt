@@ -35,6 +35,9 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.RecordVoiceOver
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SlowMotionVideo
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -237,6 +240,10 @@ fun ReaderBottomBar(
   onPrevChapter: () -> Unit,
   onNextChapter: () -> Unit,
   currentChapterNum: Float,
+  isAutoScrollEnabled: Boolean = false,
+  isAutoScrollPlaying: Boolean = false,
+  autoScrollSpeed: Float = AutoScrollConfig.DEFAULT_SPEED,
+  onToggleAutoScroll: () -> Unit = {},
   modifier: Modifier = Modifier
 ) {
   val safeTotal = totalPages.coerceAtLeast(1)
@@ -304,16 +311,42 @@ fun ReaderBottomBar(
             Spacer(modifier = Modifier.width(6.dp))
           }
 
-          Box(
+          Row(
             modifier = Modifier
-              .clip(RoundedCornerShape(6.dp))
-              .background(EmeraldGreen.copy(alpha = 0.2f))
-              .padding(horizontal = 6.dp, vertical = 2.dp)
+              .minimumInteractiveComponentSize()
+              .clip(RoundedCornerShape(16.dp))
+              .background(
+                if (isAutoScrollEnabled) CookieGold else Color.White.copy(alpha = 0.14f)
+              )
+              .border(
+                width = 1.dp,
+                color = if (isAutoScrollEnabled) CookieGold else Color.White.copy(alpha = 0.25f),
+                shape = RoundedCornerShape(16.dp)
+              )
+              .clickable { onToggleAutoScroll() }
+              .padding(horizontal = 10.dp, vertical = 5.dp)
+              .testTag("reader_auto_scroll_toggle_button"),
+            verticalAlignment = Alignment.CenterVertically
           ) {
+            Icon(
+              imageVector = when {
+                isAutoScrollEnabled && isAutoScrollPlaying -> Icons.Rounded.Pause
+                isAutoScrollEnabled -> Icons.Rounded.PlayArrow
+                else -> Icons.Rounded.SlowMotionVideo
+              },
+              contentDescription = stringResource(R.string.auto_scroll_toggle_cd),
+              tint = if (isAutoScrollEnabled) Color.Black else CookieGold,
+              modifier = Modifier.size(14.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
-              text = "Ad-Free • KuroManga",
-              color = EmeraldGreen,
-              fontSize = 10.sp,
+              text = if (isAutoScrollEnabled) {
+                AutoScrollConfig.formatSpeedLabel(autoScrollSpeed)
+              } else {
+                stringResource(R.string.auto_scroll_label)
+              },
+              color = if (isAutoScrollEnabled) Color.Black else Color.White,
+              fontSize = 11.sp,
               fontWeight = FontWeight.Bold
             )
           }
@@ -433,6 +466,12 @@ fun ReaderSettingsSheetContent(
   onBrightnessChange: (Float) -> Unit,
   onTargetLangSelect: (TargetLanguage) -> Unit,
   onToggleTranslation: () -> Unit,
+  isAutoScrollEnabled: Boolean = false,
+  autoScrollSpeed: Float = AutoScrollConfig.DEFAULT_SPEED,
+  autoAdvanceChapter: Boolean = true,
+  onToggleAutoScroll: () -> Unit = {},
+  onAutoScrollSpeedChange: (Float) -> Unit = {},
+  onToggleAutoAdvanceChapter: () -> Unit = {},
   onOpenVoiceSettings: (() -> Unit)? = null,
   onClose: () -> Unit
 ) {
@@ -762,6 +801,143 @@ fun ReaderSettingsSheetContent(
         activeTrackColor = CookieGold
       )
     )
+
+    Spacer(modifier = Modifier.height(18.dp))
+
+    // 6. Auto Page Scroller
+    Text(
+      text = stringResource(R.string.auto_scroll_title),
+      style = MaterialTheme.typography.bodySmall,
+      color = CookieGold,
+      fontWeight = FontWeight.Bold
+    )
+    Spacer(modifier = Modifier.height(8.dp))
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .minimumInteractiveComponentSize()
+        .clip(RoundedCornerShape(10.dp))
+        .background(if (isAutoScrollEnabled) CookieGold else CookieSurfaceHighlight)
+        .clickable { onToggleAutoScroll() }
+        .padding(horizontal = 14.dp, vertical = 10.dp)
+        .testTag("reader_settings_auto_scroll_toggle"),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Row(
+        modifier = Modifier.weight(1f),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Icon(
+          imageVector = Icons.Rounded.SlowMotionVideo,
+          contentDescription = null,
+          tint = if (isAutoScrollEnabled) Color.Black else CookieGold
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column {
+          Text(
+            text = if (isAutoScrollEnabled) "Auto-Scroll: ON" else "Enable Auto-Scroll",
+            color = if (isAutoScrollEnabled) Color.Black else Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 13.sp
+          )
+          Text(
+            text = stringResource(R.string.auto_scroll_settings_desc),
+            color = if (isAutoScrollEnabled) Color.Black.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.7f),
+            fontSize = 11.sp
+          )
+        }
+      }
+      if (isAutoScrollEnabled) {
+        Icon(Icons.Default.Check, contentDescription = null, tint = Color.Black)
+      }
+    }
+
+    Spacer(modifier = Modifier.height(10.dp))
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Text(
+        text = "Scroll Speed",
+        style = MaterialTheme.typography.bodySmall,
+        color = Color.White,
+        fontWeight = FontWeight.SemiBold
+      )
+      Text(
+        text = AutoScrollConfig.formatSpeedLabel(autoScrollSpeed),
+        color = CookieGold,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold
+      )
+    }
+
+    Slider(
+      value = AutoScrollConfig.clampSpeed(autoScrollSpeed),
+      onValueChange = { onAutoScrollSpeedChange(AutoScrollConfig.clampSpeed(it)) },
+      valueRange = AutoScrollConfig.MIN_SPEED..AutoScrollConfig.MAX_SPEED,
+      colors = SliderDefaults.colors(
+        thumbColor = CookieGold,
+        activeTrackColor = CookieGold,
+        inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+      ),
+      modifier = Modifier.testTag("reader_settings_auto_scroll_slider")
+    )
+
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+      Text(
+        text = stringResource(R.string.auto_scroll_speed_slow),
+        color = Color.White.copy(alpha = 0.55f),
+        fontSize = 10.sp
+      )
+      Text(
+        text = stringResource(R.string.auto_scroll_speed_fast),
+        color = Color.White.copy(alpha = 0.55f),
+        fontSize = 10.sp
+      )
+    }
+
+    Spacer(modifier = Modifier.height(12.dp))
+
+    Row(
+      modifier = Modifier
+        .fillMaxWidth()
+        .minimumInteractiveComponentSize()
+        .clip(RoundedCornerShape(10.dp))
+        .background(if (autoAdvanceChapter) CookieGold.copy(alpha = 0.2f) else CookieSurfaceHighlight)
+        .border(
+          width = 1.dp,
+          color = if (autoAdvanceChapter) CookieGold.copy(alpha = 0.65f) else Color.White.copy(alpha = 0.12f),
+          shape = RoundedCornerShape(10.dp)
+        )
+        .clickable { onToggleAutoAdvanceChapter() }
+        .padding(horizontal = 14.dp, vertical = 10.dp)
+        .testTag("reader_settings_auto_advance_toggle"),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+        Text(
+          text = stringResource(R.string.auto_advance_title),
+          color = if (autoAdvanceChapter) CookieGold else Color.White,
+          fontWeight = FontWeight.SemiBold,
+          fontSize = 13.sp
+        )
+        Text(
+          text = stringResource(R.string.auto_advance_desc),
+          color = Color.White.copy(alpha = 0.7f),
+          fontSize = 11.sp
+        )
+      }
+      if (autoAdvanceChapter) {
+        Icon(Icons.Default.Check, contentDescription = null, tint = CookieGold)
+      }
+    }
 
     Spacer(modifier = Modifier.height(14.dp))
   }

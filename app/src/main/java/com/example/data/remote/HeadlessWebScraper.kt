@@ -987,14 +987,17 @@ class HeadlessWebScraper(private val appContext: Context) {
         }
         if (countJs != null) {
           val curCount = evaluateJsString(wv, countJs)?.trim()?.toIntOrNull() ?: 0
-          if (curCount == lastCount && curCount >= 2) {
+          if (curCount == lastCount && curCount >= 4) {
             stableTicks++
             if (stableTicks >= 2 && nonCfTicks >= 3) break
+          } else if (curCount == lastCount && curCount in 1..3) {
+            stableTicks++
+            if (stableTicks >= 8 && nonCfTicks >= 12) break
           } else {
             stableTicks = 0
             lastCount = curCount
           }
-          if (curCount == 1 && nonCfTicks >= 16) break
+          if (curCount == 1 && nonCfTicks >= 18) break
         } else if (evaluateJsString(wv, minReadyCheckJs) == "true") {
           break
         }

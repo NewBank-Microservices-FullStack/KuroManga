@@ -488,14 +488,15 @@ object SourceExtractionScripts {
   const val MELON_CHAPTERS_READY_JS = """
     (function() {
       try {
+        if (window.__kuroMelonAjaxPending) return 'false';
         var sels = '.wp-manga-chapter a, li.wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist a, .eplister a, ul.chapters a, .chapter-list a, .chapters-list a, [class*="chapter-list"] a, [class*="chapter_list"] a, a[href*="chapter"], a[href*="/ch-"], a[href*="/ch_"], a[href*="/ep-"], a[href*="/episode"]';
         var els = document.querySelectorAll(sels);
         var seen = {};
         var count = 0;
         for (var i = 0; i < els.length; i++) {
           var a = els[i];
-          if (a.closest && a.closest('header, nav, footer, aside, .sidebar, .related-manga, .widget')) continue;
-          var h = (a.getAttribute('href') || '').split('?')[0].split('#')[0].replace(/\/+$/, '');
+          if (a.closest && a.closest('header, footer, aside, .sidebar, .related-manga, .widget')) continue;
+          var h = (a.getAttribute('href') || '').split('#')[0].replace(/\/+$/, '');
           if (!h || seen[h]) continue;
           seen[h] = true;
           count++;
@@ -513,14 +514,15 @@ object SourceExtractionScripts {
   const val MELON_CHAPTERS_COUNT_JS = """
     (function() {
       try {
-        var sels = '.wp-manga-chapter a, li.wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist a, .eplister a, ul.chapters a, .chapter-list a, .chapters-list a, [class*="chapter-list"] a, [class*="chapter_list"] a, a[href*="chapter"], a[href*="/ch-"], a[href*="/ch_"], a[href*="/ep-"], a[href*="/episode"]';
-        var els = document.querySelectorAll(sels);
+        if (window.__kuroMelonAjaxPending) return '0';
+        var explicitEls = document.querySelectorAll('.wp-manga-chapter a, li.wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist a, .eplister a, ul.chapters a, .chapter-list a, .chapters-list a, [class*="chapter-list"] a, [class*="chapter_list"] a');
+        var els = explicitEls.length > 0 ? explicitEls : document.querySelectorAll('a[href*="chapter"], a[href*="/ch-"], a[href*="/ch_"], a[href*="/ep-"], a[href*="/episode"]');
         var seen = {};
         var count = 0;
         for (var i = 0; i < els.length; i++) {
           var a = els[i];
-          if (a.closest && a.closest('header, nav, footer, aside, .sidebar, .related-manga, .widget')) continue;
-          var h = (a.getAttribute('href') || '').split('?')[0].split('#')[0].replace(/\/+$/, '');
+          if (a.closest && a.closest('header, footer, aside, .sidebar, .related-manga, .widget')) continue;
+          var h = (a.getAttribute('href') || '').split('#')[0].replace(/\/+$/, '');
           if (!h || seen[h]) continue;
           seen[h] = true;
           count++;
@@ -538,23 +540,23 @@ object SourceExtractionScripts {
   const val MELON_CHAPTERS_PREPARE_JS = """
     (function() {
       try {
-        var btns = document.querySelectorAll('.chapter-readmore, span.chapter-readmore, .c-chapter-readmore span, button, a[role="button"]');
+        var btns = document.querySelectorAll('.chapter-readmore, span.chapter-readmore, .c-chapter-readmore span, button, [role="button"], a[href="#"], a[href^="javascript:"]');
+        var expandRe = /\b(show|load|view|see)\s+(all|more)\b|\ball\s+chapters?\b|\bmore\s+chapters?\b|\bolder\s+chapters?\b|\bexpand\b/i;
         for (var i = 0; i < btns.length; i++) {
           var b = btns[i];
-          var txt = (b.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
-          if (b.classList && b.classList.contains('chapter-readmore') ||
-              txt === 'show more' || txt === 'load more' || txt === 'show all' ||
-              txt === 'show all chapters' || txt === 'view all chapters' || txt === 'load all chapters' ||
-              txt === 'see more') {
+          var txt = (b.textContent || '').replace(/\s+/g, ' ').trim();
+          var isReadMoreCls = b.classList && b.classList.contains('chapter-readmore');
+          if (isReadMoreCls || (txt.length > 0 && txt.length <= 42 && expandRe.test(txt))) {
             if (!b.__kuroClicked) {
               b.__kuroClicked = true;
               try { b.click(); } catch (err) {}
             }
           }
         }
-        var currentList = document.querySelectorAll('.wp-manga-chapter a, #chapterlist a, .eplister a, .listing-chapters_wrap a');
-        if (!window.__kuroMelonAjaxTried && currentList.length <= 2) {
+        var currentList = document.querySelectorAll('.wp-manga-chapter a, #chapterlist a, .eplister a, .listing-chapters_wrap a, a[href*="/chapter"]');
+        if (!window.__kuroMelonAjaxTried && currentList.length < 10) {
           window.__kuroMelonAjaxTried = true;
+          window.__kuroMelonAjaxPending = true;
           var base = window.location.href.split('?')[0].split('#')[0].replace(/\/+$/, '');
           fetch(base + '/ajax/chapters/', {
             method: 'POST',
@@ -567,7 +569,8 @@ object SourceExtractionScripts {
                 var matches = html.match(/<a\b[^>]+href=/gi);
                 window.__kuroMelonAjaxCount = matches ? matches.length : 0;
               }
-            }).catch(function() {});
+            }).catch(function() {})
+            .then(function() { window.__kuroMelonAjaxPending = false; });
         }
         var scrollers = document.querySelectorAll('#chapterlist, .eplister, .listing-chapters_wrap, .chapter-list, .chapters-list, [class*="chapter-list"]');
         for (var s = 0; s < scrollers.length; s++) {
@@ -577,6 +580,7 @@ object SourceExtractionScripts {
         }
         return 'ok';
       } catch (e) {
+        window.__kuroMelonAjaxPending = false;
         return 'err';
       }
     })();
@@ -589,42 +593,58 @@ object SourceExtractionScripts {
         var seen = {};
         var origin = window.location.origin;
         var pagePath = (window.location.pathname || '/').replace(/\/+$/, '');
+        var slug = (pagePath.split('/').filter(Boolean).pop() || '').toLowerCase();
         var badHref = /\/(genre|tag|author|artist|login|register|account|dmca|privacy|terms|contact|bookmark|comment|comments|wp-admin|wp-login|feed|category)(\/|$|\?)/i;
+        var keepQueryRe = /(?:^|&)(?:id|chapter|chap|ch|ep|episode|slug|c|num)=[^&]+/i;
+        function normalizeChapterHref(rawHref) {
+          var abs = rawHref.indexOf('http') === 0 ? rawHref : (origin + (rawHref.indexOf('/') === 0 ? rawHref : '/' + rawHref));
+          var noFrag = abs.split('#')[0];
+          var qi = noFrag.indexOf('?');
+          if (qi >= 0) {
+            var p = noFrag.slice(0, qi).replace(/\/+$/, '');
+            var q = noFrag.slice(qi + 1);
+            return keepQueryRe.test(q) ? (p + '?' + q) : p;
+          }
+          return noFrag.replace(/\/+$/, '');
+        }
         function addChapter(href, rawTitle) {
           if (!href || href === '#' || href.indexOf('javascript:') === 0 || badHref.test(href)) return;
-          var abs = href.indexOf('http') === 0 ? href : (origin + (href.indexOf('/') === 0 ? href : '/' + href));
-          var norm = abs.split('?')[0].split('#')[0].replace(/\/+$/, '');
+          var norm = normalizeChapterHref(href);
           if (norm === origin || norm === (origin + pagePath) || seen[norm]) return;
           seen[norm] = true;
           var txt = (rawTitle || '').replace(/\s+/g, ' ').trim();
           chapters.push({ title: txt, url: norm });
         }
-        function collectFromAnchors(nodeList, skipChrome) {
+        function collectFromAnchors(nodeList, skipNavChrome, skipHeaderFooter) {
           for (var i = 0; i < nodeList.length; i++) {
             var a = nodeList[i];
-            if (skipChrome && a.closest && a.closest('header, nav, footer, aside, .sidebar, .related-manga, .widget')) continue;
+            if (skipHeaderFooter && a.closest && a.closest('header, footer, aside, .sidebar, .related-manga, .widget')) continue;
+            if (skipNavChrome && a.closest && a.closest('nav')) continue;
             var href = a.getAttribute('href') || '';
             var chEl = a.querySelector ? a.querySelector('.chapternum, .chapter-title, .ch-num') : null;
             var txt = chEl ? chEl.textContent : a.textContent;
             addChapter(href, txt);
           }
         }
-        collectFromAnchors(document.querySelectorAll('.wp-manga-chapter a, li.wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist a, .eplister a, ul.chapters a, .chapter-list a, .chapters-list a, [class*="chapter-list"] a, [class*="chapter_list"] a'), true);
+        collectFromAnchors(document.querySelectorAll('.wp-manga-chapter a, li.wp-manga-chapter a, .listing-chapters_wrap a, #chapterlist a, .eplister a, ul.chapters a, .chapter-list a, .chapters-list a, [class*="chapter-list"] a, [class*="chapter_list"] a'), false, true);
         if (window.__kuroMelonAjaxHtml && typeof DOMParser !== 'undefined') {
           try {
             var ajaxDoc = new DOMParser().parseFromString(window.__kuroMelonAjaxHtml, 'text/html');
-            collectFromAnchors(ajaxDoc.querySelectorAll('a[href]'), false);
+            collectFromAnchors(ajaxDoc.querySelectorAll('a[href]'), false, false);
           } catch (err) {}
         }
-        collectFromAnchors(document.querySelectorAll('a[href*="chapter"], a[href*="/ch-"], a[href*="/ch_"], a[href*="/ep-"], a[href*="/episode"]'), true);
-        if (chapters.length < 3 && pagePath.length > 2) {
+        collectFromAnchors(document.querySelectorAll('a[href*="chapter"], a[href*="/ch-"], a[href*="/ch_"], a[href*="/ep-"], a[href*="/episode"]'), true, true);
+        if (chapters.length < 10) {
+          // Also include chapter links inside <nav> if no container matched them yet
+          collectFromAnchors(document.querySelectorAll('nav a[href*="/chapter"], nav a[href*="/ch-"]'), false, true);
+        }
+        if (chapters.length < 10 && pagePath.length > 2) {
           var allA = document.querySelectorAll('a[href]');
           for (var k = 0; k < allA.length; k++) {
             var el = allA[k];
-            if (el.closest && el.closest('header, nav, footer, aside, .sidebar, .related-manga, .widget')) continue;
+            if (el.closest && el.closest('header, footer, aside, .sidebar, .related-manga, .widget')) continue;
             var h = el.getAttribute('href') || '';
-            var absH = h.indexOf('http') === 0 ? h : (origin + (h.indexOf('/') === 0 ? h : '/' + h));
-            var normH = absH.split('?')[0].split('#')[0].replace(/\/+$/, '');
+            var normH = normalizeChapterHref(h);
             if (normH.indexOf(origin + pagePath + '/') === 0) {
               var tail = normH.slice((origin + pagePath + '/').length);
               if (tail && tail.indexOf('/') === -1 && /\d/.test(tail)) {
@@ -637,6 +657,28 @@ object SourceExtractionScripts {
             var ov = opts[o].getAttribute('value') || '';
             if (/(chapter|ch[-_]|ep[-_]|episode)/i.test(ov) || (ov.indexOf(pagePath + '/') !== -1 && /\d/.test(ov))) {
               addChapter(ov, opts[o].textContent);
+            }
+          }
+        }
+        if (chapters.length < 10) {
+          var scripts = document.querySelectorAll('script');
+          for (var si = 0; si < scripts.length; si++) {
+            var raw = (scripts[si].textContent || '').replace(/\\\//g, '/').replace(/\\"/g, '"');
+            if (raw.indexOf('"chapters"') === -1) continue;
+            var bm = raw.match(/"chapters"\s*:\s*\[[\s\S]*?\]/);
+            if (!bm) continue;
+            var objRe = /\{[^{}]{0,400}?"(?:url|href|link|slug)"\s*:\s*"([^"]+)"[^{}]{0,400}?\}/gi;
+            var om;
+            while ((om = objRe.exec(bm[0])) !== null) {
+              var u = om[1];
+              var tm = om[0].match(/"(?:title|name|chapter_title|label)"\s*:\s*"([^"]+)"/i);
+              var nm = om[0].match(/"(?:chapter_number|number|chap)"\s*:\s*"?(\d+(?:\.\d+)?)"?/i);
+              var lbl = tm ? tm[1] : (nm ? ('Chapter ' + nm[1]) : '');
+              if (/^(https?:\/\/|\/)/i.test(u) && /(chapter|ch[-_]|ep[-_]|episode)/i.test(u)) {
+                addChapter(u, lbl);
+              } else if (/(chapter|ch[-_]|ep[-_])/i.test(u)) {
+                addChapter((slug && u.toLowerCase().indexOf(slug) === -1) ? ('/manga/' + slug + '/' + u) : ('/chapter/' + u), lbl);
+              }
             }
           }
         }

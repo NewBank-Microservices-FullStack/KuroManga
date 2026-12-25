@@ -636,6 +636,18 @@ fun VoiceReaderSettingsSheetContent(
         onSelect = onSelectDialogueSource
       )
 
+      Spacer(modifier = Modifier.height(14.dp))
+      VoiceLanguageAndAccentSection(
+        selectedLocaleTag = settings.voiceLocaleTag,
+        lockVoiceLanguage = settings.lockVoiceLanguage,
+        installedVoices = state.installedVoices,
+        showInstalledCounts = settings.engineMode == VoiceEngineMode.ANDROID_TTS,
+        onToggleLock = { locked -> onUpdateSettings { it.copy(lockVoiceLanguage = locked) } },
+        onSelectLocale = { tag ->
+          onUpdateSettings { it.copy(voiceLocaleTag = tag, lockVoiceLanguage = true) }
+        }
+      )
+
       Spacer(modifier = Modifier.height(16.dp))
       HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
       Spacer(modifier = Modifier.height(14.dp))
@@ -760,6 +772,8 @@ fun VoiceReaderSettingsSheetContent(
           offlineVoiceCount = state.offlineVoiceCount,
           onlineVoiceCount = state.onlineVoiceCount,
           installedVoices = state.installedVoices,
+          selectedLocaleTag = settings.voiceLocaleTag,
+          lockVoiceLanguage = settings.lockVoiceLanguage,
           onDownloadOfflineVoices = { onOpenInstallTtsData(settings.androidEnginePackage) },
           onOpenSystemTtsSettings = onOpenSystemTtsSettings,
           onPreviewVoice = { voice -> onPreviewAndroidVoice(voice.name, 0f, 1f, "Preview") }
@@ -982,6 +996,8 @@ fun VoiceReaderSettingsSheetContent(
       engineMode = settings.engineMode,
       installedVoices = state.installedVoices,
       customVoices = settings.customTts.voiceList,
+      targetLocaleTag = settings.voiceLocaleTag,
+      lockVoiceLanguage = settings.lockVoiceLanguage,
       onPreviewAndroidVoice = { voiceName, pitch, rate ->
         onPreviewAndroidVoice(voiceName, pitch, rate, target.speakerName)
       },

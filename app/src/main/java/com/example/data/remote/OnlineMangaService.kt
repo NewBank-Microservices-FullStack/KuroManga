@@ -2816,6 +2816,106 @@ class OnlineMangaService(appContext: Context? = null) {
       low.endsWith(".js")
   }
 
+  internal fun normalizeChapterHref(rawHref: String, baseOrigin: String): String {
+    val noFrag = rawHref.trim().substringBefore('#')
+    val qIdx = noFrag.indexOf('?')
+    val pathPart = if (qIdx >= 0) noFrag.substring(0, qIdx) else noFrag
+    val queryPart = if (qIdx >= 0) noFrag.substring(qIdx + 1) else ""
+    val keepQuery = queryPart.isNotBlank() &&
+      Regex("""(?:^|&)(?:id|chapter|chap|ch|ep|episode|slug|c|num)=[^&]+""", RegexOption.IGNORE_CASE)
+        .containsMatchIn(queryPart)
+    val rebuilt = if (keepQuery) "${pathPart.trimEnd('/')}?$queryPart" else pathPart.trimEnd('/')
+    return normalizeUrl(rebuilt, baseOrigin).trimEnd('/')
+  }
+
+  private fun appendEmbeddedJsonChapters(
+    html: String,
+    baseOrigin: String,
+    seriesSlug: String,
+    addCandidate: (rawHref: String, title: String) -> Unit
+  ) {
+    // Handles SSR frameworks (Next.js / Nuxt / Laravel / Alpine) that embed chapter arrays in <script> tags
+    val unescaped = html
+      .replace("""\/""", "/")
+      .replace("""\"""", "\"")
+    val objRegex = Regex(
+      """\{[^{}]{0,420}?"(?:url|href|link|slug)"\s*:\s*"([^"]+)"[^{}]{0,420}?\}""",
+      RegexOption.IGNORE_CASE
+    )
+    val altRegex = Regex(
+      """\{[^{}]{0,420}?"(?:title|name|chapter_title|number|chapter_number|chap)"\s*:\s*(?:"([^"]*)"|(\d+(?:\.\d+)?))[^{}]{0,420}?"(?:url|href|link|slug)"\s*:\s*"([^"]+)"[^{}]{0,420}?\}""",
+      RegexOption.IGNORE_CASE
+    )
+    val titleFieldRegex = Regex(
+      """"(?:title|name|chapter_title|label)"\s*:\s*"([^"]{1,120})"""",
+      RegexOption.IGNORE_CASE
+    )
+    val numFieldRegex = Regex(
+      """"(?:chapter_number|chapter_num|number|chap)"\s*:\s*"?(\d+(?:\.\d+)?)"?""",
+      RegexOption.IGNORE_CASE
+    )
+    val chaptersBlockRegex = Regex(
+      """"chapters"\s*:\s*\[(.*?)\]""",
+      setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+    )
+
+    val blocks = chaptersBlockRegex.findAll(unescaped).map { it.groupValues[1] }.toList()
+    if (blocks.isEmpty()) return
+
+    val slugPrefix = seriesSlug.trim().trim('/')
+    for (block in blocks) {
+      var foundInBlock = 0
+      for (m in altRegex.findAll(block)) {
+        val rawUrl = m.groupValues[3].trim()
+        val label = m.groupValues[1].ifBlank { m.groupValues[2].takeIf { it.isNotBlank() }?.let { "Chapter $it" }.orEmpty() }
+        val resolved = resolveEmbeddedChapterUrl(rawUrl, baseOrigin, slugPrefix)
+        if (resolved != null) {
+          addCandidate(resolved, label)
+          foundInBlock++
+        }
+      }
+      if (foundInBlock == 0) {
+        for (m in objRegex.findAll(block)) {
+          val objText = m.value
+          val rawUrl = m.groupValues[1].trim()
+          val label = titleFieldRegex.find(objText)?.groupValues?.get(1)
+            ?: numFieldRegex.find(objText)?.groupValues?.get(1)?.let { "Chapter $it" }
+            ?: ""
+          val resolved = resolveEmbeddedChapterUrl(rawUrl, baseOrigin, slugPrefix)
+          if (resolved != null) {
+            addCandidate(resolved, label)
+          }
+        }
+      }
+    }
+  }
+
+  private fun resolveEmbeddedChapterUrl(rawValue: String, baseOrigin: String, seriesSlug: String): String? {
+    val value = rawValue.trim()
+    if (value.isBlank() || value.startsWith("data:") || value.startsWith("javascript:")) return null
+    val low = value.lowercase(Locale.ROOT)
+    val looksLikeUrl = low.startsWith("http://") || low.startsWith("https://") || value.startsWith("/")
+    return when {
+      looksLikeUrl -> {
+        if (low.contains("chapter") || low.contains("/ch-") || low.contains("/ch_") || low.contains("/ep-") || low.contains("/episode") ||
+          (seriesSlug.isNotBlank() && SourceParsers.urlMatchesSeriesSlug(low, seriesSlug) && Regex("""/\d""").containsMatchIn(low))
+        ) {
+          value
+        } else {
+          null
+        }
+      }
+      low.contains("chapter") || low.startsWith("ch-") || low.startsWith("ep-") -> {
+        if (seriesSlug.isNotBlank() && !low.contains(seriesSlug.lowercase(Locale.ROOT))) {
+          "$baseOrigin/manga/$seriesSlug/$value"
+        } else {
+          "$baseOrigin/chapter/$value"
+        }
+      }
+      else -> null
+    }
+  }
+
   internal fun parseMadaraChapters(
     html: String,
     manga: MangaEntity,
@@ -2824,6 +2924,7 @@ class OnlineMangaService(appContext: Context? = null) {
     seriesSlug: String = ""
   ): List<ChapterEntity> {
     if (html.isBlank()) return emptyList()
+    val effectiveSlug = seriesSlug.ifBlank { SourceParsers.slugFromSeriesUrl(manga.sourceUrl) }
     val chapterRegex = Regex(
       """<a[^>]+href=["']([^"']*?(?:chapters?|chap|ch[-_/]|episodes?|ep[-_/])[^"']*)["'][^>]*>(.*?)</a>""",
       setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
@@ -2834,10 +2935,12 @@ class OnlineMangaService(appContext: Context? = null) {
     fun addCandidate(rawHref: String, innerHtml: String) {
       val trimmedHref = rawHref.trim()
       if (trimmedHref.isBlank() || trimmedHref.startsWith("#") || trimmedHref.startsWith("javascript:", true)) return
-      val href = normalizeUrl(trimmedHref, baseOrigin).substringBefore('?').substringBefore('#').trimEnd('/')
-      if (isNonChapterUrl(href) || !seenUrls.add(href)) return
+      val href = normalizeChapterHref(trimmedHref, baseOrigin)
+      if (isNonChapterUrl(href) || href.equals(baseOrigin.trimEnd('/'), ignoreCase = true)) return
+      if (manga.sourceUrl != null && href.equals(manga.sourceUrl.trimEnd('/'), ignoreCase = true)) return
+      if (!seenUrls.add(href)) return
       val innerText = decodeHtml(stripHtml(innerHtml)).trim()
-      val text = innerText.ifBlank { href.substringAfterLast('/') }
+      val text = innerText.ifBlank { href.substringBefore('?').substringAfterLast('/') }
       rawPairs.add(href to text)
     }
 
@@ -2845,10 +2948,26 @@ class OnlineMangaService(appContext: Context? = null) {
       addCandidate(m.groupValues[1], m.groupValues[2])
     }
 
-    if (rawPairs.size < 3 && seriesSlug.isNotBlank()) {
-      val escapedSlug = Regex.escape(seriesSlug)
+    if (rawPairs.size < 10) {
+      val optionRegex = Regex(
+        """<option[^>]+value=["']([^"']+)["'][^>]*>(.*?)</option>""",
+        setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
+      )
+      for (m in optionRegex.findAll(html)) {
+        val ov = m.groupValues[1].trim()
+        val low = ov.lowercase(Locale.ROOT)
+        if (low.contains("chapter") || low.contains("/ch-") || low.contains("/ch_") || low.contains("/ep-") || low.contains("/episode") ||
+          (effectiveSlug.isNotBlank() && SourceParsers.urlMatchesSeriesSlug(low, effectiveSlug) && Regex("""/\d""").containsMatchIn(low))
+        ) {
+          addCandidate(ov, m.groupValues[2])
+        }
+      }
+    }
+
+    if (rawPairs.size < 10 && effectiveSlug.isNotBlank()) {
+      val escapedSlug = Regex.escape(effectiveSlug)
       val slugNumRegex = Regex(
-        """<a[^>]+href=["']([^"']*?/$escapedSlug/(\d[^"'/?#]*)/?)["'][^>]*>(.*?)</a>""",
+        """<a[^>]+href=["']([^"']*?/$escapedSlug/(\d[^"'#]*)/?)["'][^>]*>(.*?)</a>""",
         setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)
       )
       for (m in slugNumRegex.findAll(html)) {
@@ -2856,7 +2975,11 @@ class OnlineMangaService(appContext: Context? = null) {
       }
     }
 
-    return buildNormalizedChapterList(rawPairs, manga, sourceLabel, seriesSlug)
+    if (rawPairs.size < 10) {
+      appendEmbeddedJsonChapters(html, baseOrigin, effectiveSlug, ::addCandidate)
+    }
+
+    return buildNormalizedChapterList(rawPairs, manga, sourceLabel, effectiveSlug)
   }
 
   private fun buildNormalizedChapterList(
@@ -2866,12 +2989,28 @@ class OnlineMangaService(appContext: Context? = null) {
     seriesSlug: String
   ): List<ChapterEntity> {
     if (rawPairs.isEmpty()) return emptyList()
-    val slugLower = seriesSlug.trim().lowercase(Locale.ROOT)
+    val effectiveSlug = seriesSlug.trim().ifBlank { SourceParsers.slugFromSeriesUrl(manga.sourceUrl) }
+    val slugLower = effectiveSlug.lowercase(Locale.ROOT)
+    val seriesUrlNorm = manga.sourceUrl?.substringBefore('#')?.trimEnd('/')?.lowercase(Locale.ROOT).orEmpty()
+
+    val filteredSelf = rawPairs.filterNot { (url, _) ->
+      seriesUrlNorm.isNotBlank() && url.substringBefore('#').trimEnd('/').lowercase(Locale.ROOT) == seriesUrlNorm
+    }.ifEmpty { rawPairs }
+
     val scoped = if (slugLower.length >= 3) {
-      val sameSeries = rawPairs.filter { (url, _) -> url.lowercase(Locale.ROOT).contains("/$slugLower/") }
-      if (sameSeries.isNotEmpty()) sameSeries else rawPairs
+      // Match both `/manga/<slug>/chapter-1` AND flat `/chapter/<slug>-chapter-1` URLs.
+      val sameSeries = filteredSelf.filter { (url, _) ->
+        SourceParsers.urlMatchesSeriesSlug(url, slugLower)
+      }
+      // Never let a single matching link (e.g. a "Read First" button) discard a much larger list
+      // of valid chapter URLs such as opaque `/chapter/12345` links from the series page.
+      if (sameSeries.size >= 2 || (sameSeries.isNotEmpty() && filteredSelf.size <= 2)) {
+        sameSeries
+      } else {
+        filteredSelf
+      }
     } else {
-      rawPairs
+      filteredSelf
     }
 
     val parsedWithNums = scoped.map { (url, text) ->
@@ -2980,7 +3119,9 @@ class OnlineMangaService(appContext: Context? = null) {
       val seenUrls = mutableSetOf<String>()
       for (i in 0 until arr.length()) {
         val chObj = arr.optJSONObject(i) ?: continue
-        val url = optNonNullString(chObj, "url").substringBefore('?').substringBefore('#').trimEnd('/')
+        val rawUrl = optNonNullString(chObj, "url")
+        if (rawUrl.isBlank()) continue
+        val url = normalizeChapterHref(rawUrl, "")
         if (url.isBlank() || isNonChapterUrl(url) || !seenUrls.add(url)) continue
         val rawTitle = optNonNullString(chObj, "title")
         rawPairs.add(url to rawTitle)

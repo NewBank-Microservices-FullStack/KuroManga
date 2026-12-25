@@ -99,10 +99,16 @@ class VoiceReaderController(
 
   private var ttsInitializedOnce = false
 
+  init {
+    ttsManager.setPreferredLocale(initialSettings.voiceLocaleTag, initialSettings.lockVoiceLanguage)
+  }
+
   fun ensureTtsInitialized() {
     if (!ttsInitializedOnce) {
       ttsInitializedOnce = true
-      ttsManager.initialize(_uiState.value.settings.androidEnginePackage)
+      val settings = _uiState.value.settings
+      ttsManager.setPreferredLocale(settings.voiceLocaleTag, settings.lockVoiceLanguage)
+      ttsManager.initialize(settings.androidEnginePackage)
     }
   }
 
@@ -431,9 +437,22 @@ class VoiceReaderController(
   }
 
   fun updateSettings(transform: (VoiceReaderSettings) -> VoiceReaderSettings) {
-    val updated = transform(_uiState.value.settings)
+    val previous = _uiState.value.settings
+    val rawUpdated = transform(previous)
+    val updated = rawUpdated.copy(
+      voiceLocaleTag = VoiceReaderLogic.normalizeLocaleTag(rawUpdated.voiceLocaleTag)
+    )
     preferences.saveSettings(updated)
     _uiState.update { it.copy(settings = updated) }
+
+    val localeChanged = previous.voiceLocaleTag != updated.voiceLocaleTag ||
+      previous.lockVoiceLanguage != updated.lockVoiceLanguage
+    if (localeChanged) {
+      autoAndroidVoices.clear()
+      autoCustomVoices.clear()
+      ttsManager.setPreferredLocale(updated.voiceLocaleTag, updated.lockVoiceLanguage)
+      rebuildCastUi()
+    }
   }
 
   fun assignSpeakerVoice(
@@ -488,7 +507,9 @@ class VoiceReaderController(
     ttsManager.preview(
       voiceName = voiceName,
       prosody = prosody,
-      sampleText = "Hello! I am reading as $speakerName in KuroManga."
+      sampleText = "Hello! I am reading as $speakerName in KuroManga.",
+      localeTag = settings.voiceLocaleTag,
+      lockLanguage = settings.lockVoiceLanguage
     )
   }
 
@@ -636,7 +657,11 @@ class VoiceReaderController(
               )
             }
             val aiVoice = resolveAiVoice(speakerKey, line.voiceArchetype)
-            val style = VoiceReaderLogic.buildStyleDirection(line)
+            val style = VoiceReaderLogic.buildStyleDirection(
+              line = line,
+              targetLocaleTag = settings.voiceLocaleTag,
+              lockLanguage = settings.lockVoiceLanguage
+            )
             val result = withContext(Dispatchers.IO) {
               aiService.synthesizeSpeech(
                 SpeechSynthesisRequest(
@@ -803,7 +828,13 @@ class VoiceReaderController(
                 )
               )
             }
-            val speakResult = ttsManager.speak(line.text, androidVoice, prosody)
+            val speakResult = ttsManager.speak(
+              text = line.text,
+              voiceName = androidVoice,
+              prosody = prosody,
+              localeTag = settings.voiceLocaleTag,
+              lockLanguage = settings.lockVoiceLanguage
+            )
             if (isPaused) return
             if (speakResult.isFailure) {
               _uiState.update {
@@ -936,42 +967,60 @@ class VoiceReaderController(
   }
 
   private fun resolveAndroidVoice(speakerKey: String): String? {
-    val available = _uiState.value.installedVoices
+    val state = _uiState.value
+    val settings = state.settings
+    val available = state.installedVoices
+    val overrideVoice = castOverrides[speakerKey]?.androidVoiceName
     val assigned = VoiceReaderLogic.assignAndroidVoice(
       speakerKey = speakerKey,
       availableVoices = available,
       existingAssignments = autoAndroidVoices,
-      overrideVoice = castOverrides[speakerKey]?.androidVoiceName
+      overrideVoice = overrideVoice,
+      targetLocaleTag = settings.voiceLocaleTag,
+      lockLanguage = settings.lockVoiceLanguage
     )
-    if (castOverrides[speakerKey]?.androidVoiceName == null) {
+    val eligibleOverride = !overrideVoice.isNullOrBlank() && assigned == overrideVoice
+    if (!eligibleOverride) {
       autoAndroidVoices[speakerKey] = assigned
     }
     return assigned
   }
 
   private fun resolveCustomVoice(speakerKey: String): String {
-    val pool = _uiState.value.settings.customTts.voiceList
+    val settings = _uiState.value.settings
+    val pool = settings.customTts.voiceList
+    val overrideVoice = castOverrides[speakerKey]?.customVoiceName
     val assigned = VoiceReaderLogic.assignCustomVoice(
       speakerKey = speakerKey,
       voicePool = pool,
       existingAssignments = autoCustomVoices,
-      overrideVoice = castOverrides[speakerKey]?.customVoiceName
+      overrideVoice = overrideVoice,
+      targetLocaleTag = settings.voiceLocaleTag,
+      lockLanguage = settings.lockVoiceLanguage
     )
-    if (castOverrides[speakerKey]?.customVoiceName == null) {
+    val eligibleOverride = !overrideVoice.isNullOrBlank() && assigned == overrideVoice
+    if (!eligibleOverride) {
       autoCustomVoices[speakerKey] = assigned
     }
     return assigned
   }
 
   private fun rebuildCastUi() {
-    val voicesByName = _uiState.value.installedVoices.associateBy { it.name }
+    val state = _uiState.value
+    val settings = state.settings
+    val voicesByName = state.installedVoices.associateBy { it.name }
+    val lockedLabel = if (settings.lockVoiceLanguage) {
+      "${VoiceReaderLogic.formatLocaleDisplayLabel(settings.voiceLocaleTag)} default"
+    } else {
+      "Engine Default"
+    }
     val members = speakerDisplayNames.entries.map { (key, display) ->
       val archetype = speakerArchetypes[key] ?: VoiceArchetype.HERO_MALE
       val override = castOverrides[key]
       val aiVoice = resolveAiVoice(key, archetype)
       val androidVoice = resolveAndroidVoice(key)
       val customVoice = resolveCustomVoice(key)
-      val androidLabel = androidVoice?.let { voicesByName[it]?.displayLabel } ?: "Engine Default"
+      val androidLabel = androidVoice?.let { voicesByName[it]?.displayLabel } ?: lockedLabel
       CastMemberUi(
         speakerKey = key,
         speakerName = display,

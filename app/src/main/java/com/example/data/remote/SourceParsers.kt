@@ -430,22 +430,53 @@ object SourceParsers {
   }
 
   /**
+   * Returns true when [url] belongs to [seriesSlug] using either nested paths
+   * (`/manga/<slug>/chapter-1`) or flat chapter paths (`/chapter/<slug>-chapter-1`).
+   */
+  fun urlMatchesSeriesSlug(url: String, seriesSlug: String): Boolean {
+    val slug = seriesSlug.trim().lowercase()
+    if (slug.length < 3) return false
+    val escaped = Regex.escape(slug)
+    return Regex("""/$escaped(?:/|-|_|\?|$)""", RegexOption.IGNORE_CASE).containsMatchIn(url)
+  }
+
+  /**
    * Extracts a chapter number from a link URL and anchor text while avoiding common traps
-   * like "Season 1 - Chapter 45" collapsing to 1 or "1 day ago" / "2024-01-15" dates.
+   * like "Season 1 - Chapter 45" collapsing to 1, opaque URL IDs overriding "Chapter 12",
+   * or "1 day ago" / "2024-01-15" dates.
    */
   fun extractChapterNumber(url: String, title: String): Float? {
-    val cleanPath = url.substringBefore('?').substringBefore('#').trimEnd('/')
+    val cleanUrl = url.substringBefore('#').trimEnd('/')
+    val cleanPath = cleanUrl.substringBefore('?').trimEnd('/')
+    val query = cleanUrl.substringAfter('?', "")
     val cleanTitle = title.replace(Regex("""\s+"""), " ").trim()
 
-    EXPLICIT_URL_CHAPTER_REGEX.findAll(cleanPath).lastOrNull()?.let { m ->
-      parseDecimalToken(m.groupValues[1])?.let { return it }
-    }
-
-    if (cleanTitle.isNotBlank()) {
+    val titleExplicit = if (cleanTitle.isNotBlank()) {
       EXPLICIT_TITLE_CHAPTER_REGEX.findAll(cleanTitle).lastOrNull()?.let { m ->
-        parseDecimalToken(m.groupValues[1])?.let { return it }
+        parseDecimalToken(m.groupValues[1])
       }
+    } else null
+
+    val urlExplicitMatch = EXPLICIT_URL_CHAPTER_REGEX.findAll(cleanPath).lastOrNull()
+    val urlExplicit = urlExplicitMatch?.let { m -> parseDecimalToken(m.groupValues[1]) }
+
+    val queryExplicit = if (query.isNotBlank()) {
+      Regex("""(?:^|&)(?:chapter|chap|ch|ep|episode)=(\d+(?:\.\d{1,3})?)""", RegexOption.IGNORE_CASE)
+        .find(query)?.groupValues?.get(1)?.let { parseDecimalToken(it) }
+    } else null
+
+    if (queryExplicit != null) return queryExplicit
+    if (titleExplicit != null) {
+      if (urlExplicit == null || urlExplicit == titleExplicit) return titleExplicit
+      // Prefer the explicit human-readable title when the URL segment looks like a DB ID, year/date, or prefix.
+      val looksLikeDateOrId = urlExplicit >= 10000f ||
+        (urlExplicit in 1990f..2099f && titleExplicit < 1500f) ||
+        Regex("""/chapters?/\d{4,}(?:[-_]|$)""", RegexOption.IGNORE_CASE).containsMatchIn(cleanPath) ||
+        Regex("""/chapters?/\d+-[a-z]""", RegexOption.IGNORE_CASE).containsMatchIn(cleanPath)
+      if (looksLikeDateOrId) return titleExplicit
+      return titleExplicit
     }
+    if (urlExplicit != null) return urlExplicit
 
     URL_TRAILING_NUM_REGEX.find(cleanPath)?.let { m ->
       val num = parseDecimalToken(m.groupValues[1])

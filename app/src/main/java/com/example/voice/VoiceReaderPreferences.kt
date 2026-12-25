@@ -22,6 +22,8 @@ private const val KEY_EMOTION_INTENSITY = "emotion_intensity"
 private const val KEY_AUTO_TURN_PAGE = "auto_turn_page"
 private const val KEY_AUTO_NEXT_CHAPTER = "auto_next_chapter"
 private const val KEY_SCROLL_TO_BUBBLE = "scroll_to_bubble"
+private const val KEY_VOICE_LOCALE_TAG = "voice_locale_tag"
+private const val KEY_LOCK_VOICE_LANGUAGE = "lock_voice_language"
 private const val KEY_CAST_PREFIX = "cast_overrides_"
 
 class VoiceReaderPreferences(context: Context) {
@@ -64,7 +66,11 @@ class VoiceReaderPreferences(context: Context) {
       emotionIntensity = prefs.getFloat(KEY_EMOTION_INTENSITY, 0.85f).coerceIn(0f, 1.2f),
       autoTurnPage = prefs.getBoolean(KEY_AUTO_TURN_PAGE, true),
       autoNextChapter = prefs.getBoolean(KEY_AUTO_NEXT_CHAPTER, true),
-      scrollToBubble = prefs.getBoolean(KEY_SCROLL_TO_BUBBLE, true)
+      scrollToBubble = prefs.getBoolean(KEY_SCROLL_TO_BUBBLE, true),
+      voiceLocaleTag = VoiceReaderLogic.normalizeLocaleTag(
+        prefs.getString(KEY_VOICE_LOCALE_TAG, VoiceReaderLogic.DEFAULT_VOICE_LOCALE_TAG)
+      ),
+      lockVoiceLanguage = prefs.getBoolean(KEY_LOCK_VOICE_LANGUAGE, true)
     )
   }
 
@@ -84,6 +90,8 @@ class VoiceReaderPreferences(context: Context) {
       .putBoolean(KEY_AUTO_TURN_PAGE, settings.autoTurnPage)
       .putBoolean(KEY_AUTO_NEXT_CHAPTER, settings.autoNextChapter)
       .putBoolean(KEY_SCROLL_TO_BUBBLE, settings.scrollToBubble)
+      .putString(KEY_VOICE_LOCALE_TAG, VoiceReaderLogic.normalizeLocaleTag(settings.voiceLocaleTag))
+      .putBoolean(KEY_LOCK_VOICE_LANGUAGE, settings.lockVoiceLanguage)
       .apply()
   }
 

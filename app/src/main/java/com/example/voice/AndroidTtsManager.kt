@@ -56,11 +56,29 @@ class AndroidTtsManager(
   private var selectedEnginePackage: String? = null
 
   @Volatile
+  private var preferredLocaleTag: String = VoiceReaderLogic.DEFAULT_VOICE_LOCALE_TAG
+
+  @Volatile
+  private var lockVoiceLanguage: Boolean = true
+
+  @Volatile
   private var activeVoicesByName: Map<String, Voice> = emptyMap()
 
   private val pendingUtteranceId = AtomicReference<String?>(null)
   private val pendingContinuation = AtomicReference<CancellableContinuation<Result<Unit>>?>(null)
   private var focusRequest: AudioFocusRequest? = null
+
+  fun setPreferredLocale(localeTag: String, lockLanguage: Boolean) {
+    val normalized = VoiceReaderLogic.normalizeLocaleTag(localeTag)
+    val changed = preferredLocaleTag != normalized || lockVoiceLanguage != lockLanguage
+    preferredLocaleTag = normalized
+    lockVoiceLanguage = lockLanguage
+    val instance = tts
+    if (changed && instance != null && isReady) {
+      applyPreferredLanguage(instance, normalized)
+      publishSnapshot(instance)
+    }
+  }
 
   fun initialize(enginePackage: String? = selectedEnginePackage) {
     selectedEnginePackage = enginePackage?.takeIf { it.isNotBlank() }
@@ -99,13 +117,7 @@ class AndroidTtsManager(
             .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
             .build()
         )
-        val defaultLocale = Locale.getDefault()
-        val langResult = instance.isLanguageAvailable(defaultLocale)
-        if (langResult >= TextToSpeech.LANG_AVAILABLE) {
-          instance.language = defaultLocale
-        } else {
-          instance.language = Locale.US
-        }
+        applyPreferredLanguage(instance, preferredLocaleTag)
         instance.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
           override fun onStart(utteranceId: String?) = Unit
 
@@ -192,7 +204,9 @@ class AndroidTtsManager(
   suspend fun speak(
     text: String,
     voiceName: String?,
-    prosody: ProsodyParams
+    prosody: ProsodyParams,
+    localeTag: String = preferredLocaleTag,
+    lockLanguage: Boolean = lockVoiceLanguage
   ): Result<Unit> {
     val instance = tts
     if (!isReady || instance == null) {
@@ -217,7 +231,7 @@ class AndroidTtsManager(
       }
 
       try {
-        applyVoiceAndProsody(instance, voiceName, prosody)
+        applyVoiceAndProsody(instance, voiceName, prosody, localeTag, lockLanguage)
         val params = Bundle().apply {
           putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId)
         }
@@ -234,14 +248,20 @@ class AndroidTtsManager(
     }
   }
 
-  fun preview(voiceName: String?, prosody: ProsodyParams, sampleText: String) {
+  fun preview(
+    voiceName: String?,
+    prosody: ProsodyParams,
+    sampleText: String,
+    localeTag: String = preferredLocaleTag,
+    lockLanguage: Boolean = lockVoiceLanguage
+  ) {
     val instance = tts
     if (!isReady || instance == null) {
       initialize(selectedEnginePackage)
       return
     }
     try {
-      applyVoiceAndProsody(instance, voiceName, prosody)
+      applyVoiceAndProsody(instance, voiceName, prosody, localeTag, lockLanguage)
       val id = "preview_${UUID.randomUUID()}"
       instance.speak(sampleText, TextToSpeech.QUEUE_FLUSH, null, id)
     } catch (e: Exception) {
@@ -269,10 +289,69 @@ class AndroidTtsManager(
     }
   }
 
-  private fun applyVoiceAndProsody(instance: TextToSpeech, voiceName: String?, prosody: ProsodyParams) {
-    val chosen = if (!voiceName.isNullOrBlank()) activeVoicesByName[voiceName] else null
+  private fun applyPreferredLanguage(instance: TextToSpeech, localeTag: String) {
+    val canonical = VoiceReaderLogic.normalizeLocaleTag(localeTag)
+    val targetLocale = Locale.forLanguageTag(canonical)
+    val exactStatus = try {
+      instance.isLanguageAvailable(targetLocale)
+    } catch (_: Exception) {
+      TextToSpeech.LANG_MISSING_DATA
+    }
+    if (exactStatus >= TextToSpeech.LANG_COUNTRY_AVAILABLE) {
+      try {
+        instance.language = targetLocale
+        return
+      } catch (_: Exception) {
+      }
+    }
+    if (exactStatus >= TextToSpeech.LANG_AVAILABLE) {
+      try {
+        instance.language = targetLocale
+        return
+      } catch (_: Exception) {
+      }
+    }
+    val baseLocale = Locale.forLanguageTag(VoiceReaderLogic.baseLanguageOf(canonical))
+    val baseStatus = try {
+      instance.isLanguageAvailable(baseLocale)
+    } catch (_: Exception) {
+      TextToSpeech.LANG_MISSING_DATA
+    }
+    try {
+      instance.language = when {
+        baseStatus >= TextToSpeech.LANG_AVAILABLE -> baseLocale
+        else -> Locale.US
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun voiceMatchesTargetLocale(voice: Voice, localeTag: String): Boolean {
+    val voiceTag = VoiceReaderLogic.normalizeLocaleTag(voice.locale?.toLanguageTag())
+    val targetTag = VoiceReaderLogic.normalizeLocaleTag(localeTag)
+    if (voiceTag.equals(targetTag, ignoreCase = true)) return true
+    return VoiceReaderLogic.baseLanguageOf(voiceTag) == VoiceReaderLogic.baseLanguageOf(targetTag)
+  }
+
+  private fun applyVoiceAndProsody(
+    instance: TextToSpeech,
+    voiceName: String?,
+    prosody: ProsodyParams,
+    localeTag: String = preferredLocaleTag,
+    lockLanguage: Boolean = lockVoiceLanguage
+  ) {
+    val candidate = if (!voiceName.isNullOrBlank()) activeVoicesByName[voiceName] else null
+    val chosen = when {
+      candidate == null -> null
+      !lockLanguage -> candidate
+      voiceMatchesTargetLocale(candidate, localeTag) -> candidate
+      else -> null
+    }
     if (chosen != null) {
       instance.voice = chosen
+    } else {
+      // Never leave a previous speaker's foreign-language voice active on the TTS instance.
+      applyPreferredLanguage(instance, localeTag)
     }
     instance.setPitch(prosody.pitch)
     instance.setSpeechRate(prosody.speechRate)
@@ -314,9 +393,13 @@ class AndroidTtsManager(
     rawVoices.forEach { map[it.name] = it }
     activeVoicesByName = map
 
-    val deviceLang = Locale.getDefault().language
+    val targetTag = VoiceReaderLogic.normalizeLocaleTag(preferredLocaleTag)
+    val targetLang = VoiceReaderLogic.baseLanguageOf(targetTag)
     val sortedVoices = rawVoices.sortedWith(
-      compareByDescending<Voice> { it.locale.language.equals(deviceLang, ignoreCase = true) }
+      compareByDescending<Voice> {
+        VoiceReaderLogic.normalizeLocaleTag(it.locale.toLanguageTag()).equals(targetTag, ignoreCase = true)
+      }
+        .thenByDescending { it.locale.language.equals(targetLang, ignoreCase = true) }
         .thenByDescending { it.locale.language.equals("en", ignoreCase = true) }
         .thenBy { it.isNetworkConnectionRequired }
         .thenByDescending { it.quality }

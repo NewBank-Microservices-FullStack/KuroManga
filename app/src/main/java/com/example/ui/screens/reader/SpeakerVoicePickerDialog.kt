@@ -52,6 +52,8 @@ fun SpeakerVoicePickerDialog(
   engineMode: VoiceEngineMode,
   installedVoices: List<InstalledTtsVoice>,
   customVoices: List<String>,
+  targetLocaleTag: String = VoiceReaderLogic.DEFAULT_VOICE_LOCALE_TAG,
+  lockVoiceLanguage: Boolean = true,
   onPreviewAndroidVoice: (voiceName: String?, pitchOffset: Float, rateMultiplier: Float) -> Unit,
   onPreviewCustomVoice: (voiceName: String, rateMultiplier: Float) -> Unit,
   onSave: (aiVoice: String?, androidVoice: String?, customVoice: String?, pitchOffset: Float, rateMultiplier: Float) -> Unit,
@@ -64,10 +66,19 @@ fun SpeakerVoicePickerDialog(
   var pitchOffset by remember(member) { mutableFloatStateOf(member.pitchOffset) }
   var rateMultiplier by remember(member) { mutableFloatStateOf(member.rateMultiplier) }
   var localOnly by remember { mutableStateOf(true) }
+  var matchSelectedLanguage by remember(lockVoiceLanguage) { mutableStateOf(lockVoiceLanguage) }
 
-  val filteredAndroidVoices = remember(installedVoices, localOnly) {
-    val subset = if (localOnly) installedVoices.filterNot { it.isNetworkRequired } else installedVoices
-    subset.ifEmpty { installedVoices }
+  val filteredAndroidVoices = remember(installedVoices, localOnly, matchSelectedLanguage, targetLocaleTag) {
+    val localePool = VoiceReaderLogic.filterVoicesForLocale(
+      availableVoices = installedVoices,
+      targetLocaleTag = targetLocaleTag,
+      lockLanguage = matchSelectedLanguage
+    )
+    val offlineSubset = if (localOnly) localePool.filterNot { it.isNetworkRequired } else localePool
+    offlineSubset.ifEmpty { localePool }
+  }
+  val selectedLocaleLabel = remember(targetLocaleTag) {
+    VoiceReaderLogic.formatLocaleDisplayLabel(targetLocaleTag)
   }
 
   AlertDialog(
@@ -99,19 +110,38 @@ fun SpeakerVoicePickerDialog(
             FilterChip(
               selected = localOnly,
               onClick = { localOnly = !localOnly },
-              label = { Text("Local Offline Only") },
+              label = { Text("Local Offline") },
               colors = FilterChipDefaults.filterChipColors(
                 selectedContainerColor = MaterialTheme.colorScheme.primary,
                 selectedLabelColor = MaterialTheme.colorScheme.onPrimary
               ),
               modifier = Modifier.testTag("voice_picker_local_only_chip")
             )
-            Text(
-              text = "${filteredAndroidVoices.size} voices",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurfaceVariant
+            FilterChip(
+              selected = matchSelectedLanguage,
+              onClick = { matchSelectedLanguage = !matchSelectedLanguage },
+              label = {
+                Text(
+                  text = if (matchSelectedLanguage) targetLocaleLabelShort(targetLocaleTag) else "All Languages",
+                  maxLines = 1
+                )
+              },
+              colors = FilterChipDefaults.filterChipColors(
+                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+              ),
+              modifier = Modifier.testTag("voice_picker_language_filter_chip")
             )
           }
+          Text(
+            text = if (matchSelectedLanguage) {
+              "${filteredAndroidVoices.size} $selectedLocaleLabel voice${if (filteredAndroidVoices.size == 1) "" else "s"}"
+            } else {
+              "${filteredAndroidVoices.size} voices (all languages)"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
           Spacer(modifier = Modifier.height(6.dp))
 
           Row(
@@ -257,7 +287,13 @@ fun SpeakerVoicePickerDialog(
             )
           )
           Spacer(modifier = Modifier.height(6.dp))
-          val pool = remember(customVoices) { customVoices.ifEmpty { listOf("alloy") } }
+          val pool = remember(customVoices, targetLocaleTag, matchSelectedLanguage) {
+            VoiceReaderLogic.filterCustomVoicesForLocale(
+              voicePool = customVoices,
+              targetLocaleTag = targetLocaleTag,
+              lockLanguage = matchSelectedLanguage
+            )
+          }
           LazyColumn(
             modifier = Modifier
               .fillMaxWidth()
@@ -385,4 +421,15 @@ fun SpeakerVoicePickerDialog(
       }
     }
   )
+}
+
+private fun targetLocaleLabelShort(localeTag: String): String {
+  return when (VoiceReaderLogic.normalizeLocaleTag(localeTag).lowercase()) {
+    "en-us" -> "en-US Only"
+    "en-gb" -> "en-GB Only"
+    "en-in" -> "en-IN Only"
+    "en-au" -> "en-AU Only"
+    "en-ca" -> "en-CA Only"
+    else -> "${VoiceReaderLogic.normalizeLocaleTag(localeTag)} Only"
+  }
 }
